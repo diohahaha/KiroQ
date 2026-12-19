@@ -1,0 +1,130 @@
+:root {
+  --kq-line: color-mix(in srgb, var(--kq-text-primary) 13%, transparent);
+  --kq-soft: color-mix(in srgb, var(--kq-text-primary) 7%, transparent);
+  --kq-glow: color-mix(in srgb, var(--kq-accent) 42%, transparent);
+}
+button:focus-visible { outline: 2px solid var(--kq-accent); outline-offset: -2px }
+.kq-nav {
+  height: 64px;
+  padding: 0 18px;
+  gap: 16px;
+  box-shadow: 0 2px 16px #0000000a;
+}
+.kq-custom-bg :is(.kq-nav,.kq-detail) { backdrop-filter: blur(18px) saturate(120%) }
+.kq-brand, .kq-brand i, .kq-nav > div:last-child > button, .kq-tools > span,
+.kq-tools > button, .kq-tools > div.rounded-md.overflow-hidden > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.kq-brand {
+  font: 700 19px 'Segoe UI', sans-serif;
+  letter-spacing: -.7px;
+  gap: 9px;
+}
+.kq-brand i {
+  width: 31px;
+  height: 31px;
+  border-radius: 11px 11px 4px;
+  color: white;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--kq-accent), white 24%),var(--kq-accent) 75%);
+  box-shadow: 0 4px 14px var(--kq-glow);
+}
+.kq-switch {
+  padding: 3px;
+  gap: 3px;
+  border-radius: 12px;
+  background: var(--kq-soft);
+}
+.kq-switch button { padding: 7px 13px; gap: 6px; border-radius: 9px; font-weight: 600 }
+.kq-search {
+  border-radius: 12px;
+  height: 36px;
+  width: clamp(185px, 22vw, 340px);
+  padding: 0 11px;
+  transition: box-shadow .16s;
+}
+.kq-search input { min-width: 0; background: transparent; font-size: 13px }
+.kq-search input::placeholder { color: var(--kq-text-primary); opacity: .65 }
+.kq-search svg { flex-shrink: 0; color: var(--kq-text-primary) }
+.kq-search:focus-within { box-shadow: 0 0 0 2px var(--kq-glow) }
+.kq-search kbd {
+  white-space: nowrap;
+  font: 11px 'Segoe UI', sans-serif;
+  padding: 2px 5px;
+  border: 1px solid var(--kq-line);
+  border-radius: 5px;
+}
+.kq-nav > div:last-child > button { min-width: 34px; height: 34px; border-radius: 10px }
+.kq-nav button:hover:enabled, .kq-tools button:hover:enabled, .kq-tabs button:hover {
+  box-shadow: inset 0 0 0 40px var(--kq-soft);
+}
+.kq-tools {
+  padding: 8px 18px;
+  min-height: 48px;
+  background: var(--kq-bg-toolbar);
+  row-gap: 6px;
+}
+.kq-tools > span svg { width: 15px; height: 15px; opacity: .85 }
+.kq-tools > span b { font-size: 14px; font-variant-numeric: tabular-nums }
+.kq-tools > button, .kq-tools > div.rounded-md.overflow-hidden > button { min-height: 30px }
+.kq-tools > button, .kq-tools > div.rounded-md.overflow-hidden { border-radius: 9px }
+.kq-tools > button { padding-inline: 10px }
+.kq-poster, .kq-detail > div:first-child > div:first-child {
+  border-radius: 13px;
+  box-shadow: 0 3px 10px #0002;
+}
+.kq-poster { transition: box-shadow .18s, border-color .18s }
+.kq-poster:hover { box-shadow: 0 0 0 2px var(--kq-glow), 0 5px 15px #0003 }
+.kq-poster > .overflow-hidden img { transition: transform .28s ease-out }
+.kq-poster:hover > .overflow-hidden img { transform: scale(1.035) }
+.kq-poster > .text-center { font-weight: 500 }
+.kq-row { border-radius: 10px; transition: box-shadow .15s }
+.kq-row:hover { box-shadow: inset 3px 0 var(--kq-accent) }
+.kq-modal {
+  border-radius: 18px;
+  background-image: linear-gradient(color-mix(in srgb,var(--kq-solid) 90%,transparent) 0 100%);
+  box-shadow: 0 24px 80px #0005;
+}
+.kq-tabs { background: var(--kq-soft); padding: 14px 10px }
+.kq-tabs button { font-size: 13px; padding-block: 10px; border-radius: 9px }
+.kq-settings section h4 { color: var(--kq-text-primary) !important; font-size: 13px; font-weight: 600 }
+.kq-settings :is(input[type=text],select,textarea) { border-radius: 8px }
+.kq-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  cursor: zoom-out;
+  background: transparent;
+}
+.kq-preview:focus-visible { outline: none }
+.kq-preview span {
+  position: absolute;
+  bottom: 6%;
+  left: 50%;
+  transform: translateX(-50%);
+  color: white;
+  background: #101018b0;
+  font-size: 13px;
+  border-radius: 24px;
+  padding: 9px 18px;
+  animation: kq-fade 500ms 2s forwards;
+}
+@keyframes kq-fade { to { opacity: 0 } }
+@media (max-width: 980px) {
+  .kq-brand { display: none }
+  .kq-nav { padding: 0 10px; gap: 7px }
+  .kq-tools { padding-inline: 10px; column-gap: 6px }
+}
+@media (max-width: 760px) {
+  .kq-switch button { padding-inline: 6px }
+  .kq-search { width: 142px }
+  .kq-search kbd { display: none }
+  .kq-nav > div:last-child { gap: 3px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kq-poster:hover > .overflow-hidden img { transform: none }
+  .kq-poster, .kq-row, .kq-search { transition: none }
+}

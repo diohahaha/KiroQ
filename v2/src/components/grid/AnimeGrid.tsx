@@ -21,6 +21,7 @@ import { cleanDisplayName } from '@/utils/cleanName'
 type GridItem =
   | { kind: 'folder'; name: string }
   | { kind: 'video'; name: string }
+  | { kind: 'separator' }
 
 interface AnimeGridProps {
   rootPath: string
@@ -40,7 +41,7 @@ interface AnimeGridProps {
 }
 
 export function AnimeGrid(p: AnimeGridProps) {
-  const [cardSize, setCardSize] = useState(() => useSettingsStore.getState().videoLibraryCardSize)
+  const [cardSize, setCardSize] = useState(() => Number(localStorage.getItem('kq-card-size-video-library')) || 160)
   const saveSizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollReveal = useScrollReveal()
 
@@ -49,7 +50,7 @@ export function AnimeGrid(p: AnimeGridProps) {
     setCardSize(v)
     if (saveSizeTimer.current) clearTimeout(saveSizeTimer.current)
     saveSizeTimer.current = setTimeout(() => {
-      useSettingsStore.getState().save({ videoLibraryCardSize: v })
+      localStorage.setItem('kq-card-size-video-library', String(v))
     }, 300)
   }, [])
 
@@ -79,7 +80,9 @@ export function AnimeGrid(p: AnimeGridProps) {
   }, [folderItems, videoItems])
 
   const itemKey = useCallback((item: GridItem) =>
-    item.kind === 'folder' ? `f:${joinPath(p.rootPath, item.name)}` : `v:${joinPath(p.rootPath, item.name)}`,
+    item.kind === 'folder' ? `f:${joinPath(p.rootPath, item.name)}`
+      : item.kind === 'video' ? `v:${joinPath(p.rootPath, item.name)}`
+      : 'sep',
     [p.rootPath])
 
   const rootWatchedVideos = p.data.watched[p.rootPath] || []
@@ -104,6 +107,7 @@ export function AnimeGrid(p: AnimeGridProps) {
             isPinned={p.data.pinned.includes(fp)}
             isHidden={p.data.hidden.includes(fp)}
             watchedCount={wl.length} totalVideos={total}
+            manualWatched={meta?.manualWatched === true}
             onEnter={() => p.onEnter(fp, meta?.name || d)}
             onContextMenu={e => p.onContextMenu(e, fp, meta?.name || d)}
             selectMode={p.selectMode} isSelected={p.selectedPaths?.has(fp)}
@@ -114,6 +118,7 @@ export function AnimeGrid(p: AnimeGridProps) {
         </div>
       )
     }
+    if (item.kind === 'separator') return null
     // 视频卡片左对齐
     const vp = joinPath(p.rootPath, item.name)
     return (
@@ -150,7 +155,7 @@ export function AnimeGrid(p: AnimeGridProps) {
       const meta = p.data.folderMeta[fp] || null
       return (
         <div
-          className="flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
+          className="kq-row flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
           style={{ backgroundColor: i % 2 === 0 ? 'var(--kq-row-even)' : 'var(--kq-row-odd)' }}
           onClick={() => { if (p.selectMode && p.onSelectToggle) p.onSelectToggle(fp); else p.onEnter(fp, meta?.name || d) }}
           onContextMenu={e => p.onContextMenu(e, fp, meta?.name || d)}
@@ -166,6 +171,9 @@ export function AnimeGrid(p: AnimeGridProps) {
           <span className="flex-1 text-xs truncate" style={{ color: 'var(--kq-text-primary)' }}>
             {meta?.name || (p.cleanDisplay ? cleanDisplayName(d) : d)}
           </span>
+          {meta?.manualWatched === true && (
+            <span className="text-[11px] shrink-0" style={{ color: 'var(--kq-watched-fg)' }}>✓ 已看</span>
+          )}
         </div>
       )
     }

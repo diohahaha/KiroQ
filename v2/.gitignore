@@ -7,3 +7,27 @@ release/
 bin/
 resources/ffmpeg/
 v1/
+
+# 构建备份（不要上传）
+build/index.before-*.html
+
+# 本地用户数据 / 缓存 / 发布压缩包（不要上传）
+*.kiroq_data.json
+*.kiroq_data.json.bak
+*.anime_tracker_thumbs/
+*.spec
+KiroQ_v*.zip
+
+# 编辑器 / 系统文件
+.vscode/
+.idea/
+*.swp
+*.swo
+__pycache__/
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Local playback verification builds and test profiles
+/build/playback-stage-*/
+/build/playback-next-stage-*/

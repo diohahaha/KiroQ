@@ -6,6 +6,8 @@ import { BrowserWindow } from 'electron'
 import { exec } from 'child_process'
 
 let watcherInterval: ReturnType<typeof setInterval> | null = null
+let watcherStartup: ReturnType<typeof setTimeout> | null = null
+let watcherGeneration = 0
 
 export interface WatchContext {
   procPid: number
@@ -34,13 +36,17 @@ export function startWatching(
 ): void {
   stopWatching()
 
-  setTimeout(() => {
+  const generation = watcherGeneration
+  watcherStartup = setTimeout(() => {
+    watcherStartup = null
+    if (generation !== watcherGeneration) return
     const played = new Set<string>()
 
     watcherInterval = setInterval(async () => {
       try {
         // 检查是否有 PotPlayer 进程在运行
         const titles = await getPotPlayerTitles()
+        if (generation !== watcherGeneration) return
         if (titles.length === 0) {
           // PotPlayer 关了 → 标记已看并停止
           if (played.size > 0) {
@@ -68,5 +74,7 @@ export function startWatching(
 }
 
 export function stopWatching(): void {
+  watcherGeneration++
+  if (watcherStartup) { clearTimeout(watcherStartup); watcherStartup = null }
   if (watcherInterval) { clearInterval(watcherInterval); watcherInterval = null }
 }

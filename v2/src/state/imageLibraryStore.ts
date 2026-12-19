@@ -18,7 +18,7 @@ interface ImageLibraryState {
   toggleHide: (folderPath: string) => Promise<void>
   batchTogglePin: (paths: string[]) => Promise<void>
   batchToggleHide: (paths: string[]) => Promise<void>
-  batchDelete: (paths: string[]) => Promise<void>
+  batchDelete: (paths: string[]) => Promise<string[]>
 
   setFolderTags: (folderPath: string, tags: string[]) => Promise<void>
   setFileTags: (filePath: string, tags: string[]) => Promise<void>
@@ -27,9 +27,15 @@ interface ImageLibraryState {
 
   saveTagDefs: (defs: ImageTagDef[]) => Promise<void>
   saveFilter: (partial: Partial<Pick<ImageAppData, 'autoFilterEmpty' | 'filterKeywords' | 'typeFilter'>>) => Promise<void>
-  setSort: (sortKey: ImageAppData['sortKey'], sortDesc: boolean) => Promise<void>
+  setSort: (
+    sortKey: ImageAppData['sortKey'],
+    sortDesc: boolean,
+    sortKey2?: ImageAppData['sortKey2'],
+    sortDesc2?: boolean,
+  ) => Promise<void>
 
   getCover: (filePath: string) => Promise<string | null>
+  getFolderStats: (folderPath: string) => Promise<{ itemCount: number; totalSize: number; hasSubdirs: boolean }>
   openFile: (filePath: string) => Promise<boolean>
 }
 
@@ -91,8 +97,9 @@ export const useImageLibraryStore = create<ImageLibraryState>((set, get) => ({
   },
 
   batchDelete: async (paths) => {
-    await window.api.imageBatchDelete(paths)
+    const deleted = await window.api.imageBatchDelete(paths)
     await get().load()
+    return deleted
   },
 
   setFolderTags: async (folderPath, tags) => {
@@ -141,13 +148,18 @@ export const useImageLibraryStore = create<ImageLibraryState>((set, get) => ({
     set(s => ({ data: { ...s.data, ...partial } }))
   },
 
-  setSort: async (sortKey, sortDesc) => {
-    await window.api.imageSetSort(sortKey, sortDesc)
-    set(s => ({ data: { ...s.data, sortKey, sortDesc } }))
+  setSort: async (sortKey, sortDesc, sortKey2 = null, sortDesc2 = false) => {
+    // 先更新界面，避免 IPC 失败时看起来“点了没反应”
+    set(s => ({ data: { ...s.data, sortKey, sortDesc, sortKey2, sortDesc2 } }))
+    await window.api.imageSetSort(sortKey, sortDesc, sortKey2, sortDesc2)
   },
 
   getCover: async (filePath) => {
     return window.api.imageGetCover(filePath)
+  },
+
+  getFolderStats: async (folderPath) => {
+    return window.api.imageGetFolderStats(folderPath)
   },
 
   openFile: async (filePath) => {
@@ -155,6 +167,16 @@ export const useImageLibraryStore = create<ImageLibraryState>((set, get) => ({
     const kind = classifyImageResource(ext)
     const settings = useSettingsStore.getState()
     const viewerPath = kind === 'ebook' ? settings.ebookViewerPath : settings.imageViewerPath
-    return window.api.imageOpenFile(filePath, viewerPath)
+    const ok = await window.api.imageOpenFile(filePath, viewerPath)
+    // 记录到本地状态，让「按最近打开」排序不用重启就能生效
+    if (ok) {
+      set(s => ({
+        data: {
+          ...s.data,
+          lastOpened: { ...s.data.lastOpened, [filePath]: Date.now() },
+        },
+      }))
+    }
+    return ok
   },
 }))

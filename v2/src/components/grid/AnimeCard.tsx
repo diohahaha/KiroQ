@@ -13,6 +13,8 @@ interface AnimeCardProps {
   isPinned: boolean
   isHidden: boolean
   watchedCount: number
+  /** 独立于分集进度，仅视频库首页传入。 */
+  manualWatched?: boolean
   totalVideos: number
   onEnter: () => void
   onContextMenu: (e: React.MouseEvent) => void
@@ -32,7 +34,7 @@ const STATUS_EMOJI: Record<string, string> = {
 
 export const AnimeCard = forwardRef<HTMLDivElement, AnimeCardProps>(function AnimeCard({
   displayName, meta, isPinned, isHidden,
-  watchedCount, totalVideos,
+  watchedCount, totalVideos, manualWatched,
   onEnter, onContextMenu,
   selectMode, isSelected, onSelectToggle,
   enableAnimation = true,
@@ -55,7 +57,7 @@ export const AnimeCard = forwardRef<HTMLDivElement, AnimeCardProps>(function Ani
   const content = (
     <div
       ref={undefined}
-      className="relative rounded-lg border cursor-pointer transition-colors duration-150 flex flex-col select-none"
+      className="kq-poster relative rounded-lg border cursor-pointer transition-colors duration-150 flex flex-col select-none"
       style={{
         backgroundColor: isHidden ? 'var(--kq-hidden-card)' : 'var(--kq-bg-card)',
         borderColor: isSelected ? 'var(--kq-accent)' : isPinned ? 'var(--kq-border-pin)' : 'var(--kq-border)',
@@ -95,6 +97,10 @@ export const AnimeCard = forwardRef<HTMLDivElement, AnimeCardProps>(function Ani
         ) : (
           <div className="w-full h-full flex items-center justify-center"
             style={{ backgroundColor: 'var(--kq-bg-nav)', fontSize: Math.max(coverW * 0.22, 20) }}>🎬</div>
+        )}
+        {manualWatched && (
+          <span className="absolute top-1 right-1 px-1.5 py-0.5 text-[11px] font-medium rounded"
+            style={{ backgroundColor: 'rgba(0,0,0,0.74)', color: 'var(--kq-watch-badge, #88cc88)' }}>✓ 已看</span>
         )}
         {/* 评分角标 — 右下角 */}
         {meta?.rating != null && meta.rating > 0 && (

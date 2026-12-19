@@ -7,13 +7,13 @@ files:
   - dist-electron/**/*
 extraResources:
   - from: bin
-    to: ffmpeg
-  - from: bin
     to: bin
   - from: build/icon.ico
     to: build/icon.ico
 win:
-  target: nsis
+  target:
+    - target: nsis
+    - target: zip
   icon: build/icon.ico
 nsis:
   oneClick: false

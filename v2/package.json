@@ -4,6 +4,8 @@
   "description": "本地视频图片管理工具",
   "main": "dist-electron/main.js",
   "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.json",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",

@@ -1,12 +1,14 @@
+import { compareNames } from '@shared/sort'
+import { List, Grid3X3, Type, ListChecks } from 'lucide-react'
 /**
- * 图片库首页 — 镜像 src/pages/LibraryPage.tsx 的结构，数据全部走 useImageLibraryStore。
+ * 图片库首页 — 镜像 src/pages/LibraryPage.tsx 的结构，数据全部走 useImageLibraryStore[cite: 9]。
  * 文件夹列表来自 imageScanRoot() 的 subdirs（磁盘实际情况），folderMeta/tags/pinned/hidden
- * 只是叠加在上面的"附加信息"，新文件夹哪怕从没打开过也会出现在列表里。
+ * 只是叠加在上面的"附加信息"，新文件夹哪怕从没打开过也会出现在列表里[cite: 9]。
  *
  * 空文件夹判定 / 类型筛选都用浅层 imageScanFolder（只读目录列表，不涉及解压），
- * 和封面生成（会解压 zip/cbz/epub）是两回事，不能混在一起，否则筛选本身也会变卡。
+ * 和封面生成（会解压 zip/cbz/epub）是两回事，不能混在一起，否则筛选本身也会变卡[cite: 9]。
  */
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useEffect, useMemo, useState, useCallback, useRef, useDeferredValue } from 'react'
 import { useImageLibraryStore } from '@/state/imageLibraryStore'
 import { useNavigationStore } from '@/state/navigationStore'
 import { useUiStore } from '@/state/uiStore'
@@ -16,10 +18,12 @@ import { ImageFolderRow } from '@/components/grid/ImageFolderRow'
 import { VirtualGrid } from '@/components/grid/VirtualGrid'
 import { VirtualList } from '@/components/grid/VirtualList'
 import { FilterPopover } from '@/components/common/FilterPopover'
+import { SortMenu } from '@/components/common/SortMenu'
 import { ZoomSlider } from '@/components/common/ZoomSlider'
 import { useScrollReveal } from '@/hooks/useScrollReveal'
-import { useSettingsStore } from '@/state/settingsStore'
 import { joinPath } from '@/utils/path'
+import { useLibraryView } from '@/hooks/useLibraryView'
+import { runWithConcurrency } from '@/utils/async'
 import { buildTagSubmenu, resolveTagToggle } from '@/utils/imageContextMenu'
 import { IMAGE_SORT_OPTIONS } from '@shared/types'
 import type { ImageSortKey, ImageResourceKind } from '@shared/types'
@@ -27,75 +31,114 @@ import { classifyImageResource } from '@shared/types'
 
 export function ImageLibraryPage() {
   const {
-    data, loaded, load, setRoot, togglePin, toggleHide, toggleFolderWatched, setFolderTags,
+    data, loaded, setRoot, togglePin, toggleHide, toggleFolderWatched, setFolderTags,
     batchTogglePin, batchToggleHide, batchDelete, saveFilter, setSort,
   } = useImageLibraryStore()
   const push = useNavigationStore(s => s.push)
   const searchQuery = useUiStore(s => s.filterQuery)
+  const deferredSearchQuery = useDeferredValue(searchQuery)
   const { show } = useContextMenu()
 
   const [subdirs, setSubdirs] = useState<string[]>([])
+  const [scanFailed, setScanFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
   const [scanned, setScanned] = useState(false)
-  // 浅层扫描结果：每个子文件夹自己直属的文件/子目录（不递归，纯 readdir，很快）
   const [shallow, setShallow] = useState<Record<string, { subdirs: string[]; files: string[] }>>({})
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showOriginalName, setShowOriginalName] = useState(false)
   const [watchedFilter, setWatchedFilter] = useState<'all' | 'watched' | 'unwatched'>('all')
   const [tagFilter, setTagFilter] = useState<string[]>([])
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
-  const [cardSize, setCardSize] = useState(() => useSettingsStore.getState().imageLibraryCardSize)
+  const [viewMode, setViewMode] = useLibraryView('image')
+  const [cardSize, setCardSize] = useState(() => Number(localStorage.getItem('kq-card-size-image-library')) || 160)
   const saveSizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollReveal = useScrollReveal()
 
-  // 之前这里有一份"封面加载进度"统计（跨全部卡片累加 done/total），换成虚拟
-  // 滚动之后这个概念不成立了——虚拟滚动本来就是故意不一次性把全部封面都请求
-  // 一遍，只有滚到视野里的卡片才会挂载发请求，"共 300 个还差 280 个没加载"
-  // 这种进度条反而会让人误以为卡住了。滚动到哪、加载到哪，本身就是即时反馈，
-  // 不需要额外的进度条。
-
-  useEffect(() => { load() }, [])
 
   useEffect(() => {
-    // 根目录没设置时，弹出选择文件夹（照抄视频库"根目录"按钮的选择器）
     if (loaded && !data.root) {
       window.api.pickFolder().then((picked) => { if (picked) setRoot(picked) })
     }
   }, [loaded, data.root])
 
   useEffect(() => {
+    setSelected(new Set())
+    setSelectMode(false)
+    setSubdirs([])
+    setScanFailed(false)
     if (!data.root) return
     let cancelled = false
+    let flushTimer: ReturnType<typeof setTimeout> | null = null
     setScanned(false)
+    setShallow({})
+
     window.api.imageScanRoot(data.root).then(async (res) => {
       if (cancelled) return
+      if (res.readFailed) { setScanFailed(true); return }
       setSubdirs(res.subdirs)
-      // 浅层扫描每个子文件夹，判空文件夹 + 判类型用。纯 readdir，不解压，不会卡。
+      // 先让文件夹卡片显示出来，空文件夹/类型筛选信息边扫边补
+      setScanned(true)
+
       const entries: Record<string, { subdirs: string[]; files: string[] }> = {}
-      await Promise.all(res.subdirs.map(async (d) => {
+      const flush = () => {
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
+        if (cancelled) return
+        setShallow({ ...entries })
+      }
+      const scheduleFlush = () => {
+        if (flushTimer) return
+        flushTimer = setTimeout(() => { flushTimer = null; flush() }, 120)
+      }
+
+      await runWithConcurrency(res.subdirs, 6, async (d) => {
+        if (cancelled) return
         const fp = joinPath(data.root, d)
         try {
-          entries[fp] = await window.api.imageScanFolder(fp)
+          const result = await window.api.imageScanFolder(fp)
+          if (!result.readFailed) entries[fp] = result
         } catch {
-          entries[fp] = { subdirs: [], files: [] }
+          return
         }
-      }))
-      if (cancelled) return
-      setShallow(entries)
-      setScanned(true)
-    })
-    return () => { cancelled = true }
-  }, [data.root])
+        if (!cancelled) scheduleFlush()
+      })
+
+      flush()
+    }).catch(() => { if (!cancelled) setScanFailed(true) })
+
+    return () => {
+      cancelled = true
+      if (flushTimer) clearTimeout(flushTimer)
+    }
+  }, [data.root, retry])
+
+  // 文件夹的「最近打开」= 其下所有文件 lastOpened 的最大值（含多级子文件夹）
+  const folderLastOpened = useMemo(() => {
+    const map: Record<string, number> = {}
+    const root = (data.root || '').replace(/[\\/]+$/, '')
+    for (const [file, ts] of Object.entries(data.lastOpened || {})) {
+      let dir = file.replace(/[\\/][^\\/]*$/, '')
+      while (dir) {
+        if (!map[dir] || ts > map[dir]) map[dir] = ts
+        if (dir === root) break
+        const parent = dir.replace(/[\\/][^\\/]*$/, '')
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    return map
+  }, [data.lastOpened, data.root])
 
   const folders = useMemo(() => {
+    const hidden = new Set(data.hidden)
+    const pinned = new Set(data.pinned)
     let list = subdirs.map(d => joinPath(data.root, d))
-    list = list.filter(p => !data.hidden.includes(p))
+    list = list.filter(p => !hidden.has(p))
 
     // 空文件夹自动隐藏
     if (data.autoFilterEmpty) {
       list = list.filter(p => {
         const s = shallow[p]
-        if (!s) return true // 还没扫到就先显示，避免一开始误判成空
+        if (!s) return true
         return s.files.length > 0 || s.subdirs.length > 0
       })
     }
@@ -111,8 +154,8 @@ export function ImageLibraryPage() {
       }
     }
 
-    // 按资源类型筛选：文件夹里有文件时，至少一个文件类型被勾选才显示；只有子目录没有直属文件的先放行
-    const { image, archive, ebook, video, other } = data.typeFilter
+    // 按资源类型筛选
+    const { image, archive, ebook, video, other } = data.typeFilter || {}
     if (!(image && archive && ebook && video && other)) {
       list = list.filter(p => {
         const s = shallow[p]
@@ -129,49 +172,82 @@ export function ImageLibraryPage() {
       })
     }
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase()
-      list = list.filter(p => (data.folderMeta[p]?.name || p).toLowerCase().includes(q))
+    // === 搜索过滤（防空 + 显示名/磁盘名双匹配）===
+    const q = (deferredSearchQuery || '').trim().toLowerCase()
+    if (q) {
+      list = list.filter(p => {
+        if (!p) return false
+        const metaName = data.folderMeta?.[p]?.name || ''
+        const folderName = p.split(/[\\/]/).pop() || ''
+        return metaName.toLowerCase().includes(q) || folderName.toLowerCase().includes(q)
+      })
     }
 
+    // 观看状态过滤
     if (watchedFilter !== 'all') {
       list = list.filter(p => {
-        const w = data.folderWatched.includes(p)
+        const w = (data.folderWatched || []).includes(p)
         return watchedFilter === 'watched' ? w : !w
       })
     }
 
+    // 标签过滤
     if (tagFilter.length > 0) {
       list = list.filter(p => {
-        const tags = data.folderMeta[p]?.tags || []
+        const tags = data.folderMeta?.[p]?.tags || []
         return tagFilter.some(t => tags.includes(t))
       })
     }
 
+    // 排序：主排序 + 次要排序，置顶始终优先
+    const sortKey = data.sortKey || 'name'
+    const sortKey2 = data.sortKey2 ?? null
+    const desc = !!data.sortDesc
+    const desc2 = !!data.sortDesc2
+
+    const valueOf = (p: string, key: ImageSortKey): number | string => {
+      switch (key) {
+        case 'added_time': return (data.addedTime || {})[p] || 0
+        case 'last_opened': return folderLastOpened[p] || 0
+        default: return data.folderMeta?.[p]?.name || p
+      }
+    }
+    const compareBy = (a: string, b: string, key: ImageSortKey): number => {
+      const av = valueOf(a, key)
+      const bv = valueOf(b, key)
+      if (typeof av === 'string' && typeof bv === 'string') {
+        return compareNames(av, bv)
+      }
+      return (av as number) - (bv as number)
+    }
+
     list.sort((a, b) => {
-      const an = data.folderMeta[a]?.name || a
-      const bn = data.folderMeta[b]?.name || b
-      let cmp = data.sortKey === 'name'
-        ? an.localeCompare(bn, undefined, { numeric: true })
-        : (data.addedTime[a] || 0) - (data.addedTime[b] || 0)
-      if (data.sortDesc) cmp = -cmp
-      const ap = data.pinned.includes(a), bp = data.pinned.includes(b)
+      const ap = pinned.has(a)
+      const bp = pinned.has(b)
       if (ap !== bp) return ap ? -1 : 1
-      return cmp
+
+      let cmp = compareBy(a, b, sortKey)
+      if (cmp !== 0) return desc ? -cmp : cmp
+
+      if (sortKey2 && sortKey2 !== sortKey) {
+        cmp = compareBy(a, b, sortKey2)
+        if (cmp !== 0) return desc2 ? -cmp : cmp
+      }
+
+      return compareNames(a, b)
     })
 
     return list
-  }, [subdirs, shallow, data, searchQuery, watchedFilter, tagFilter])
+  }, [subdirs, shallow, data, deferredSearchQuery, watchedFilter, tagFilter, folderLastOpened])
 
   const handleCardSizeChange = useCallback((v: number) => {
     setCardSize(v)
     if (saveSizeTimer.current) clearTimeout(saveSizeTimer.current)
     saveSizeTimer.current = setTimeout(() => {
-      useSettingsStore.getState().save({ imageLibraryCardSize: v })
+      localStorage.setItem('kq-card-size-image-library', String(v))
     }, 300)
   }, [])
 
-  // "重新获取封面"强制刷新用：改变卡片 key 让 React 卸载重装，重新触发内部的封面拉取
   const [coverVersion, setCoverVersion] = useState<Record<string, number>>({})
   const bumpCoverVersion = useCallback((p: string) => {
     setCoverVersion(v => ({ ...v, [p]: (v[p] || 0) + 1 }))
@@ -179,10 +255,10 @@ export function ImageLibraryPage() {
 
   async function handleFolderContextMenu(e: React.MouseEvent, folderPath: string) {
     e.preventDefault()
-    const isPinned = data.pinned.includes(folderPath)
-    const isHidden = data.hidden.includes(folderPath)
-    const isWatched = data.folderWatched.includes(folderPath)
-    const currentTags = data.folderMeta[folderPath]?.tags || []
+    const isPinned = (data.pinned || []).includes(folderPath)
+    const isHidden = (data.hidden || []).includes(folderPath)
+    const isWatched = (data.folderWatched || []).includes(folderPath)
+    const currentTags = data.folderMeta?.[folderPath]?.tags || []
 
     const result = await show([
       { id: 'open-folder', label: '📂 打开文件位置' },
@@ -191,7 +267,7 @@ export function ImageLibraryPage() {
       { id: 'hide', label: isHidden ? '👁 取消隐藏' : '👁 隐藏' },
       { id: 'watched', label: isWatched ? '✗ 标记未看' : '✓ 标记已看' },
       { id: 'sep2', label: '', type: 'separator' },
-      buildTagSubmenu(data.tagDefs, currentTags),
+      buildTagSubmenu(data.tagDefs || [], currentTags),
       { id: 'refresh-cover', label: '🔄 重新获取封面' },
       { id: 'sep3', label: '', type: 'separator' },
       { id: 'delete', label: '❌ 删除' },
@@ -213,7 +289,7 @@ export function ImageLibraryPage() {
   }
 
   function enterFolder(folderPath: string) {
-    const name = data.folderMeta[folderPath]?.name || folderPath.split(/[\\/]/).pop() || folderPath
+    const name = data.folderMeta?.[folderPath]?.name || folderPath.split(/[\\/]/).pop() || folderPath
     push({ path: folderPath, name })
   }
 
@@ -237,9 +313,8 @@ export function ImageLibraryPage() {
     saveFilter({ typeFilter: { ...data.typeFilter, [kind]: !data.typeFilter[kind] } })
   }, [data.typeFilter, saveFilter])
 
-  // 判断当前是否有筛选条件偏离默认状态，用来在"筛选"按钮上显示提示圆点
   const filterActive = watchedFilter !== 'all' || tagFilter.length > 0 ||
-    Object.values(data.typeFilter).some(v => !v) || !data.autoFilterEmpty
+    Object.values(data.typeFilter || {}).some(v => !v) || !data.autoFilterEmpty
 
   if (!data.root) {
     return (
@@ -252,43 +327,47 @@ export function ImageLibraryPage() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* 工具栏 */}
-      <div className="flex items-center flex-wrap gap-2 px-3 py-2 border-b shrink-0" style={{ borderColor: 'var(--kq-border)' }}>
+      <div className="kq-tools flex items-center flex-wrap gap-2 border-b shrink-0" style={{ borderColor: 'var(--kq-border)' }}>
         <button
           className="px-2 py-1 text-xs rounded"
           style={{ backgroundColor: selectMode ? 'var(--kq-accent)' : 'var(--kq-bg-card)', color: selectMode ? '#fff' : 'var(--kq-text-primary)' }}
           onClick={() => { setSelectMode(m => !m); setSelected(new Set()) }}
-        >☑ 多选</button>
+        ><ListChecks size={15} /> 多选</button>
 
         {/* 列表/宫格切换 */}
         <div className="flex items-center rounded-md overflow-hidden border" style={{ borderColor: 'var(--kq-border)' }}>
           <button onClick={() => setViewMode('list')}
             className="px-2 py-1 text-xs"
             style={{ backgroundColor: viewMode === 'list' ? 'var(--kq-accent)' : 'var(--kq-bg-card)', color: viewMode === 'list' ? '#fff' : 'var(--kq-text-primary)' }}
-          >☰ 列表</button>
+          ><List size={15} /> 列表</button>
           <button onClick={() => setViewMode('grid')}
             className="px-2 py-1 text-xs"
             style={{ backgroundColor: viewMode === 'grid' ? 'var(--kq-accent)' : 'var(--kq-bg-card)', color: viewMode === 'grid' ? '#fff' : 'var(--kq-text-primary)' }}
-          >▦ 宫格</button>
+          ><Grid3X3 size={15} /> 宫格</button>
         </div>
 
         <button className="px-2 py-1 text-xs rounded" style={{ backgroundColor: 'var(--kq-bg-card)', color: 'var(--kq-text-primary)' }}
           onClick={() => setShowOriginalName(v => !v)}>
-          📝 {showOriginalName ? '原名' : '短名'}
+          <Type size={14} /> {showOriginalName ? '原名' : '短名'}
         </button>
 
         {/* 排序 */}
-        <select value={data.sortKey} onChange={e => setSort(e.target.value as ImageSortKey, data.sortDesc)}
-          className="px-1.5 py-1 text-xs rounded border cursor-pointer"
-          style={{ backgroundColor: 'var(--kq-bg-card)', borderColor: 'var(--kq-border)', color: 'var(--kq-text-primary)' }}>
-          {IMAGE_SORT_OPTIONS.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
-        </select>
-        <button onClick={() => setSort(data.sortKey, !data.sortDesc)}
-          className="px-1.5 py-1 text-xs rounded border"
-          style={{ borderColor: 'var(--kq-border)', color: 'var(--kq-text-primary)' }}>
-          {data.sortDesc ? '↓ 降序' : '↑ 升序'}
-        </button>
+        <SortMenu
+          sortKey={data.sortKey || 'name'}
+          sortDesc={!!data.sortDesc}
+          sortKey2={data.sortKey2 ?? null}
+          sortDesc2={!!data.sortDesc2}
+          options={IMAGE_SORT_OPTIONS}
+          onChange={patch => {
+            const key = patch.sortKey ?? (data.sortKey || 'name')
+            const desc = patch.sortDesc ?? data.sortDesc
+            const key2 = patch.sortKey2 !== undefined ? patch.sortKey2 : (data.sortKey2 ?? null)
+            const desc2 = patch.sortDesc2 ?? (data.sortDesc2 ?? false)
+            setSort(key, desc, key2, desc2)
+          }}
+        />
 
-        {/* 筛选：类型/已看/标签/空文件夹自动隐藏，收进一个下拉面板里 */}
+        {/* 筛选面板 */}
         <FilterPopover active={filterActive}>
           <div>
             <div className="text-[11px] mb-1.5" style={{ color: 'var(--kq-text-dim)' }}>资源类型</div>
@@ -299,9 +378,9 @@ export function ImageLibraryPage() {
                   onClick={() => toggleType(kind)}
                   className="px-1.5 py-0.5 text-[10px] rounded border"
                   style={{
-                    borderColor: data.typeFilter[kind] ? 'var(--kq-accent)' : 'var(--kq-border)',
-                    backgroundColor: data.typeFilter[kind] ? 'var(--kq-accent)' : 'transparent',
-                    color: data.typeFilter[kind] ? '#fff' : 'var(--kq-text-dim)',
+                    borderColor: data.typeFilter?.[kind] ? 'var(--kq-accent)' : 'var(--kq-border)',
+                    backgroundColor: data.typeFilter?.[kind] ? 'var(--kq-accent)' : 'transparent',
+                    color: data.typeFilter?.[kind] ? '#fff' : 'var(--kq-text-dim)',
                   }}
                 >
                   {kind === 'image' ? '🖼️ 图片' : kind === 'archive' ? '📦 压缩包' : kind === 'ebook' ? '📖 电子书'
@@ -328,7 +407,7 @@ export function ImageLibraryPage() {
           <div>
             <div className="text-[11px] mb-1.5" style={{ color: 'var(--kq-text-dim)' }}>标签</div>
             <div className="flex flex-wrap gap-1">
-              {data.tagDefs.map(tag => (
+              {(data.tagDefs || []).map(tag => (
                 <button
                   key={tag.id}
                   onClick={() => setTagFilter(f => f.includes(tag.id) ? f.filter(t => t !== tag.id) : [...f, tag.id])}
@@ -345,7 +424,7 @@ export function ImageLibraryPage() {
                   {tag.label}
                 </button>
               ))}
-              {data.tagDefs.length === 0 && <span className="text-[10px]" style={{ color: 'var(--kq-text-dim)' }}>还没有标签</span>}
+              {(!data.tagDefs || data.tagDefs.length === 0) && <span className="text-[10px]" style={{ color: 'var(--kq-text-dim)' }}>还没有标签</span>}
             </div>
           </div>
 
@@ -370,14 +449,18 @@ export function ImageLibraryPage() {
         )}
       </div>
 
-      {/* 列表/宫格内容 —— 换成虚拟滚动，不在可视区域的卡片不挂载，
-          文件夹多的时候不会一开始就同时发起几百个封面请求 */}
+      {/* 视图展现 */}
       <div className="relative flex-1 overflow-hidden" onWheel={scrollReveal.onWheel}>
-        {!scanned ? (
+        {scanFailed ? (
+          <div className="flex items-center justify-center gap-3 h-full text-sm">
+            图片目录读取失败
+            <button className="underline" onClick={() => setRetry(n => n + 1)}>重新扫描</button>
+          </div>
+        ) : !scanned ? (
           <div className="flex items-center justify-center h-full text-sm" style={{ color: 'var(--kq-empty-text)' }}>扫描中…</div>
         ) : folders.length === 0 ? (
           <div className="flex items-center justify-center h-full text-sm" style={{ color: 'var(--kq-empty-text)' }}>
-            没有找到图片文件夹
+            {subdirs.length ? '没有符合当前条件的文件夹' : '没有找到图片文件夹'}
           </div>
         ) : viewMode === 'grid' ? (
           <VirtualGrid
@@ -390,11 +473,11 @@ export function ImageLibraryPage() {
               <ImageFolderCard
                 key={`${p}:v${coverVersion[p] || 0}`}
                 folderPath={p}
-                meta={data.folderMeta[p] || null}
-                isPinned={data.pinned.includes(p)}
-                isHidden={data.hidden.includes(p)}
-                isWatched={data.folderWatched.includes(p)}
-                tagDefs={data.tagDefs}
+                meta={data.folderMeta?.[p] || null}
+                isPinned={(data.pinned || []).includes(p)}
+                isHidden={(data.hidden || []).includes(p)}
+                isWatched={(data.folderWatched || []).includes(p)}
+                tagDefs={data.tagDefs || []}
                 showOriginalName={showOriginalName}
                 onEnter={() => enterFolder(p)}
                 onContextMenu={(e) => handleFolderContextMenu(e, p)}
@@ -416,10 +499,10 @@ export function ImageLibraryPage() {
               <ImageFolderRow
                 key={`${p}:v${coverVersion[p] || 0}`}
                 folderPath={p}
-                meta={data.folderMeta[p] || null}
-                isPinned={data.pinned.includes(p)}
-                isWatched={data.folderWatched.includes(p)}
-                tagDefs={data.tagDefs}
+                meta={data.folderMeta?.[p] || null}
+                isPinned={(data.pinned || []).includes(p)}
+                isWatched={(data.folderWatched || []).includes(p)}
+                tagDefs={data.tagDefs || []}
                 showOriginalName={showOriginalName}
                 onEnter={() => enterFolder(p)}
                 onContextMenu={(e) => handleFolderContextMenu(e, p)}

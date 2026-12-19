@@ -35,14 +35,14 @@ export function RootVideoRow({
 
   return (
     <div
-      className="flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
+      className="kq-row flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
       style={{ backgroundColor: even ? 'var(--kq-row-even)' : 'var(--kq-row-odd)' }}
       onDoubleClick={onOpen}
       onContextMenu={onContextMenu}
       onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--kq-row-hover)')}
       onMouseLeave={e => (e.currentTarget.style.backgroundColor = even ? 'var(--kq-row-even)' : 'var(--kq-row-odd)')}
     >
-      <span className="shrink-0" style={{ color: isWatched ? '#88cc88' : 'var(--kq-unwatched-text)' }}>●</span>
+      <span className="shrink-0" style={{ color: isWatched ? 'var(--kq-watched-fg)' : 'var(--kq-unwatched-text)' }}>●</span>
       <div className="w-9 h-9 rounded overflow-hidden shrink-0 flex items-center justify-center"
         style={{ backgroundColor: 'var(--kq-bg-nav)' }}>
         {thumbHash

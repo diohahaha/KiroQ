@@ -1,7 +1,6 @@
 /**
  * Library + Data IPC handlers
  */
-import * as crypto from 'crypto'
 import { ipcMain, BrowserWindow } from 'electron'
 import { IPC } from '../../shared/types'
 import type { AppData, AnimeFolder } from '../../shared/types'
@@ -10,13 +9,14 @@ import {
   markWatched, clearWatched, togglePin, toggleHide,
   getDuration, setDuration, setWatched,
   batchTogglePin, batchToggleHide, batchClearWatched, batchSetStatus,
+  setSort,
 } from '../services/store'
 import { scanLibraryRoot, countVideosRecursive } from '../services/scanner'
 import { probeVideo } from '../services/ffprobe'
-import { generateThumbnail, thumbnailExists, thumbnailPath } from '../services/thumbnail'
+import { getVideoThumbnail } from '../services/thumbnail'
 import { scanQueue } from '../services/taskQueue'
 
-export function registerLibraryIpc(mainWindow: BrowserWindow): void {
+export function registerLibraryIpc(_mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC.DATA_GET, async (): Promise<AppData> => {
     return getData()
   })
@@ -66,6 +66,16 @@ export function registerLibraryIpc(mainWindow: BrowserWindow): void {
     batchSetStatus(paths, status)
   })
 
+  ipcMain.handle(IPC.DATA_SET_SORT, async (
+    _e,
+    key: AppData['sortKey'],
+    desc: boolean,
+    key2: AppData['sortKey2'],
+    desc2: boolean,
+  ) => {
+    setSort(key, desc, key2 ?? null, !!desc2)
+  })
+
   ipcMain.handle(IPC.LIBRARY_SCAN, async (_e, root: string) => {
     return scanLibraryRoot(root)
   })
@@ -74,10 +84,7 @@ export function registerLibraryIpc(mainWindow: BrowserWindow): void {
   // 之前 LibraryPage 用的是浅层 scanFolder().videos.length，按季/按话分子文件夹
   // 的番剧会被算成总集数=0，导致进度条条件 totalVideos>0 不成立、不显示。
   //
-  // 走 scanQueue 限流：库比较大、文件夹层级较深时，首页会对几十上百个文件夹
-  // 同时发起递归统计，每个都是一串同步 fs.readdirSync，全部一拥而上会把主进程
-  // 事件循环连续占满，表现为"卡片全部消失、界面无响应"（原理和图片库压缩包
-  // 解压卡死完全一样，只是 readdir 比解压便宜，量级够大才会触发）。
+  // One asynchronous traversal returns both the shallow empty flag and recursive count.
   ipcMain.handle(IPC.LIBRARY_COUNT_VIDEOS, async (_e, folderPath: string) => {
     return scanQueue.run(() => countVideosRecursive(folderPath))
   })
@@ -92,14 +99,8 @@ export function registerLibraryIpc(mainWindow: BrowserWindow): void {
     return result
   })
 
-  // 生成缩略图（异步触发，不阻塞返回）
-  ipcMain.handle(IPC.LIBRARY_GET_THUMBNAIL, async (_e, videoPath: string, w: number, h: number) => {
-    const hash = crypto.createHash('md5').update(`${videoPath}|${w}|${h}`).digest('hex')
-    if (thumbnailExists(hash)) return hash
-    // 后台生成，不等待
-    generateThumbnail(videoPath, hash, w, h).then(p => {
-      if (p) mainWindow?.webContents.send('thumbnail:ready', hash)
-    })
-    return hash // 返回 hash，前端用 kiroq://thumbnail/{hash} 加载
-  })
+  // Resolve only after the final video JPEG exists. Concurrent callers await the same task.
+  ipcMain.handle(IPC.LIBRARY_GET_THUMBNAIL, (_e, videoPath: string, w: number, h: number) =>
+    getVideoThumbnail(videoPath, w, h),
+  )
 }

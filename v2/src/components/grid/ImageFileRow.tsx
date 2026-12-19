@@ -1,3 +1,4 @@
+import { queueCover } from '@/utils/coverQueue'
 /**
  * 图片库详情页 — 单个资源文件行（列表视图）。
  */
@@ -20,6 +21,9 @@ interface ImageFileRowProps {
   onSelectToggle?: () => void
   even?: boolean
   onCoverResolved?: () => void
+  /** 组件挂载、真正开始请求封面时调用一次（虚拟滚动下只有挂载过的项会调用，
+   * 父组件据此统计"实际在追踪"的项目数，而不是文件夹里全部文件数） */
+  onCoverStart?: () => void
 }
 
 const KIND_ICON: Record<ImageResourceKind, string> = { image: '🖼️', archive: '📦', ebook: '📖', video: '🎬', other: '📄' }
@@ -37,16 +41,27 @@ function formatAgo(ts?: number): string | null {
 
 export function ImageFileRow({
   filePath, fileName, kind, isWatched, tagIds, tagDefs, lastOpened,
-  onOpen, onContextMenu, selectMode, isSelected, onSelectToggle, even, onCoverResolved,
+  onOpen, onContextMenu, selectMode, isSelected, onSelectToggle, even, onCoverResolved, onCoverStart,
 }: ImageFileRowProps) {
   const [coverHash, setCoverHash] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    window.api.imageGetCover(filePath).then(hash => {
+    queueCover(async () => {
+      if (cancelled) return null
+      onCoverStart?.()
+      return window.api.imageGetCover(filePath)
+    }, () => cancelled).then(hash => {
       if (cancelled) return
       setCoverHash(hash)
       onCoverResolved?.()
+    }).catch(err => {
+      // IPC 主进程那边抛异常（不是"正常判定没有封面"的 null，是真的 throw）
+      // 之前没有 catch，Promise reject 后 onCoverResolved 永远不会被调用，
+      // 这个文件就会卡住整个文件夹的封面进度条。这里兜底：失败也算"出结果了"，
+      // 用图标兜底显示，不阻塞进度条。
+      console.error('[ImageFileRow] 获取封面失败:', filePath, err)
+      if (!cancelled) onCoverResolved?.()
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -61,7 +76,7 @@ export function ImageFileRow({
 
   return (
     <div
-      className="flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
+      className="kq-row flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
       style={{ backgroundColor: even ? 'var(--kq-row-even)' : 'var(--kq-row-odd)' }}
       onClick={handleClick}
       onDoubleClick={onOpen}
@@ -75,13 +90,14 @@ export function ImageFileRow({
           style={{ backgroundColor: isSelected ? 'var(--kq-accent)' : 'var(--kq-cb-unchecked)', color: isSelected ? '#fff' : 'transparent' }}
         >{isSelected ? '✓' : ''}</div>
       ) : (
-        <span className="shrink-0" style={{ color: isWatched ? '#88cc88' : 'var(--kq-unwatched-text)' }}>●</span>
+        <span className="shrink-0" style={{ color: isWatched ? 'var(--kq-watched-fg)' : 'var(--kq-unwatched-text)' }}>●</span>
       )}
 
       <div className="w-8 h-8 rounded overflow-hidden shrink-0 flex items-center justify-center"
         style={{ backgroundColor: 'var(--kq-bg-nav)' }}>
         {coverHash
-          ? <img src={`kiroq://thumbnail/${coverHash}`} className="w-full h-full object-cover" />
+          ? <img src={kind === 'image' ? `kiroq://cover/${encodeURIComponent(coverHash)}` : `kiroq://thumbnail/${coverHash}`}
+              className="w-full h-full object-cover" />
           : <span className="text-sm">{KIND_ICON[kind]}</span>}
       </div>
 

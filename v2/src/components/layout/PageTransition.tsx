@@ -7,14 +7,13 @@
  * VirtualGrid 的 ResizeObserver 测量，又闪一下。这里只包详情页这一层。
  */
 import { motion, AnimatePresence } from 'framer-motion'
-import type { PageState } from '@/state/navigationStore'
 
 interface PageTransitionProps {
   /** 是否挂载详情页这一层——用这个来控制进/退场，而不是靠外层条件渲染直接
    * 卸载整个 PageTransition（那样 AnimatePresence 自己也没了，退场动画根本
    * 没机会播放）。 */
   show: boolean
-  page: PageState
+  page: { type: string; videoId?: string }
   children: React.ReactNode
 }
 

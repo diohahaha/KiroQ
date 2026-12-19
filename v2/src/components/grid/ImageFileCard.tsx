@@ -1,3 +1,4 @@
+import { queueCover } from '@/utils/coverQueue'
 /**
  * 图片库详情页 — 单个资源文件卡片（宫格视图）。
  * kind='ebook' 且没有封面时用 📖 占位；其余同 ImageFolderCard 的封面加载模式。
@@ -19,6 +20,9 @@ interface ImageFileCardProps {
   isSelected?: boolean
   onSelectToggle?: () => void
   onCoverResolved?: () => void
+  /** 组件挂载、真正开始请求封面时调用一次（虚拟滚动下只有挂载过的项会调用，
+   * 父组件据此统计"实际在追踪"的项目数，而不是文件夹里全部文件数） */
+  onCoverStart?: () => void
   /** 卡片宽度(px)，配合缩放滑条使用，默认 140 */
   size?: number
 }
@@ -33,7 +37,7 @@ const KIND_ICON: Record<ImageResourceKind, string> = {
 
 export function ImageFileCard({
   filePath, fileName, kind, isWatched, tagIds, tagDefs,
-  onOpen, onContextMenu, selectMode, isSelected, onSelectToggle, onCoverResolved,
+  onOpen, onContextMenu, selectMode, isSelected, onSelectToggle, onCoverResolved, onCoverStart,
   size = 140,
 }: ImageFileCardProps) {
   const [coverHash, setCoverHash] = useState<string | null>(null)
@@ -43,10 +47,17 @@ export function ImageFileCard({
 
   useEffect(() => {
     let cancelled = false
-    window.api.imageGetCover(filePath).then(hash => {
+    queueCover(async () => {
+      if (cancelled) return null
+      onCoverStart?.()
+      return window.api.imageGetCover(filePath)
+    }, () => cancelled).then(hash => {
       if (cancelled) return
       setCoverHash(hash)
       onCoverResolved?.()
+    }).catch(err => {
+      console.error('[ImageFileCard] 获取封面失败:', filePath, err)
+      if (!cancelled) onCoverResolved?.()
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -59,7 +70,7 @@ export function ImageFileCard({
 
   return (
     <div
-      className="relative rounded-lg border cursor-pointer transition-colors duration-150 flex flex-col select-none"
+      className="kq-poster relative rounded-lg border cursor-pointer transition-colors duration-150 flex flex-col select-none"
       style={{
         backgroundColor: 'var(--kq-bg-card)',
         borderColor: isSelected ? 'var(--kq-accent)' : 'var(--kq-border)',
@@ -85,7 +96,8 @@ export function ImageFileCard({
 
       <div className="relative mx-[3px] mt-[6px] rounded-lg overflow-hidden" style={{ width: coverW, height: coverH }}>
         {coverHash ? (
-          <img src={`kiroq://thumbnail/${coverHash}`} alt={fileName} className="w-full h-full object-cover"
+          <img src={kind === 'image' ? `kiroq://cover/${encodeURIComponent(coverHash)}` : `kiroq://thumbnail/${coverHash}`}
+            alt={fileName} className="w-full h-full object-cover"
             onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
         ) : (
           <div className="w-full h-full flex items-center justify-center"

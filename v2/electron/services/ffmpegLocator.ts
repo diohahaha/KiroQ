@@ -20,8 +20,8 @@ function probeExe(name: string): string | null {
 
   // ① extraResources 内置（打包后）或 bin/ 目录（开发时）
   if (app.isPackaged) {
-    const resourcesDir = path.join(process.resourcesPath, 'ffmpeg')
-    candidates.push(path.join(resourcesDir, exeName))
+    // New packages use bin; continue recognizing older Windows package layouts.
+    for (const dir of ['bin', 'ffmpeg']) candidates.push(path.join(process.resourcesPath, dir, exeName))
   }
   // bin/ 在项目根目录（开发模式）
   candidates.push(path.join(process.cwd(), 'bin', exeName))

@@ -15,6 +15,7 @@ export interface AnimeFolder {
   note: string              // 备注
   rating: number | null     // 评分 0-10
   status: '' | 'watching' | 'want' | 'done' | 'paused'
+  manualWatched?: boolean   // 视频库首页角标；不修改分集进度或状态
   source: string            // 数据来源: 'bangumi' | 'anilist' | 'douban' | 'mal'
   bgmId: number | null      // Bangumi subject ID
   fetched: boolean          // 是否已自动抓取过
@@ -28,13 +29,40 @@ export interface AppData {
   root: string                          // 库根目录（单根，后续可扩展为多根）
   watched: Record<string, string[]>     // { folder_path → [video_paths] }
   folderMeta: Record<string, AnimeFolder>
-  sortKey: 'name' | 'last_watched' | 'added_time'
+  sortKey: SortKey
   sortDesc: boolean
+  sortKey2: SortKey | null      // 次要排序字段，null = 不启用
+  sortDesc2: boolean
   lastWatchedTime: Record<string, number>  // { folder_path → epoch_seconds }
   addedTime: Record<string, number>        // { folder_path → epoch_seconds }
   pinned: string[]                         // 置顶文件夹路径
   hidden: string[]                         // 隐藏文件夹路径
   videoDurations: Record<string, number>   // { video_path → seconds }
+  actualPlaybackMs?: number               // verified elapsed playing time; old records start at 0
+}
+
+// ── 自定义背景图 ──
+export interface CustomBgConfig {
+  followWallpaper?: boolean
+  showOriginalInPreview?: boolean // 仅欣赏背景时跳过亮度、模糊和底色叠加
+  enabled: boolean
+  mode: 'single' | 'folder'   // 单张图 / 文件夹随机（每次启动换一张）
+  path: string | null
+  baseColor: string           // 底色，跟背景图叠加，也用来给卡片/导航栏调半透明
+  brightness: number          // 0.3 ~ 1.5，默认 1
+  blur: number                // 0 ~ 20（px），默认 0
+  opacity: number             // 0.15 ~ 1，默认 0.6：背景图本身的可见程度
+}
+
+export const DEFAULT_CUSTOM_BG: CustomBgConfig = {
+  enabled: false,
+  showOriginalInPreview: false,
+  mode: 'single',
+  path: null,
+  baseColor: '#12121e',
+  brightness: 1,
+  blur: 0,
+  opacity: 0.6,
 }
 
 // ── 应用设置 ──
@@ -42,12 +70,19 @@ export interface AppSettings {
   libraryRoots: string[]             // 库根目录列表（支持多根，默认单根）
   playerPath: string | null          // 外部播放器路径
   themePreset: ThemePresetKey
+  customAccentColor: string          // '自定义' 主题下的强调色 hex
+  customAccentMode: 'dark' | 'light' // '自定义' 主题下用深色底还是浅色底
+  customBg: CustomBgConfig           // 自定义背景图（叠加在主题色上）
   ffmpegPath: string | null          // 自定义 ffmpeg 路径
   showHidden: boolean                // 显示已隐藏的番剧
   autoFilter: boolean                // 自动过滤非番剧文件夹
   filterKeywords: string             // 自定义过滤关键词（逗号分隔）
   autoFetch: boolean                 // 自动从 Bangumi 抓取
   language: 'zh' | 'en'             // 界面语言
+
+  // ── 启动画面 ──
+  splashMode: 'none' | 'single' | 'folder'  // 启动画面：无/单张图/文件夹随机
+  splashPath: string | null                  // 图片路径或文件夹路径
 
   // ── 图片库新增 ──
   imageViewerPath: string | null     // 图片/压缩包(zip/cbz) 查看器 exe 路径，未设置则退回系统默认打开方式
@@ -63,12 +98,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   libraryRoots: [],
   playerPath: null,
   themePreset: 'dark_blue',
+  customAccentColor: '#3a6eaa',
+  customAccentMode: 'dark',
+  customBg: DEFAULT_CUSTOM_BG,
   ffmpegPath: null,
   showHidden: false,
   autoFilter: true,
   filterKeywords: '',
   autoFetch: true,
   language: 'zh',
+
+  splashMode: 'none',
+  splashPath: null,
 
   imageViewerPath: null,
   ebookViewerPath: null,
@@ -86,6 +127,8 @@ export const DEFAULT_APP_DATA: AppData = {
   folderMeta: {},
   sortKey: 'name',
   sortDesc: false,
+  sortKey2: null,
+  sortDesc2: false,
   lastWatchedTime: {},
   addedTime: {},
   pinned: [],
@@ -109,11 +152,9 @@ export type AccentColorKey = (typeof ACCENT_COLORS)[number]['key']
 
 // ── 主题 ──
 export type ThemePresetKey =
-  | 'dark_blue' | 'dark_purple' | 'dark_green' | 'dark_orange'
-  | 'dark_red' | 'dark_teal' | 'dark_pink' | 'dark_gray'
-  | 'light_blue' | 'light_purple' | 'light_green' | 'light_orange'
-  | 'light_red' | 'light_teal' | 'light_pink' | 'light_gray'
-  | 'system'
+  | 'dark_blue' | 'dark_purple' | 'dark_teal'
+  | 'light_blue' | 'light_purple' | 'light_teal'
+  | 'system' | 'custom'
 
 // ── 视频扩展名 ──
 export const VIDEO_EXTENSIONS = [
@@ -124,7 +165,7 @@ export const VIDEO_EXTENSIONS = [
 export const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp'] as const
 
 // ── 图片库：压缩包 / 电子书扩展名 ──
-export const ARCHIVE_EXTENSIONS = ['.zip', '.cbz'] as const
+export const ARCHIVE_EXTENSIONS = ['.zip', '.cbz', '.7z', '.rar'] as const
 export const EBOOK_EXTENSIONS = ['.epub', '.txt', '.pdf'] as const
 
 export type ImageResourceKind = 'image' | 'archive' | 'ebook' | 'video' | 'other'
@@ -146,18 +187,21 @@ export function classifyImageResource(ext: string): ImageResourceKind {
 }
 
 // ── 排序字段 ──
-export type SortKey = 'name' | 'last_watched' | 'added_time'
+export type SortKey = 'name' | 'last_watched' | 'added_time' | 'rating' | 'video_count'
 export const SORT_OPTIONS: { label: string; key: SortKey }[] = [
-  { label: '按文件夹名称', key: 'name' },
+  { label: '按番剧名称', key: 'name' },
   { label: '按最后观看时间', key: 'last_watched' },
   { label: '按添加时间', key: 'added_time' },
+  { label: '按评分', key: 'rating' },
+  { label: '按视频数量', key: 'video_count' },
 ]
 
 // ── 图片库排序字段（没有"最后观看时间"，改成"最近打开"）──
-export type ImageSortKey = 'name' | 'added_time'
+export type ImageSortKey = 'name' | 'added_time' | 'last_opened'
 export const IMAGE_SORT_OPTIONS: { label: string; key: ImageSortKey }[] = [
   { label: '按文件夹名称', key: 'name' },
   { label: '按添加时间', key: 'added_time' },
+  { label: '按最近打开', key: 'last_opened' },
 ]
 
 // ── 状态标签 ──
@@ -190,12 +234,14 @@ export const DEFAULT_FILTER_KEYWORDS = [
 
 // ── 扫描结果 ──
 export interface ScanResult {
+  readFailed?: boolean
   subdirs: string[]
   videos: string[]
 }
 
 // ── 图片库扫描结果（files 混合图片/压缩包/电子书文件名） ──
 export interface ImageScanResult {
+  readFailed?: boolean
   subdirs: string[]
   files: string[]
 }
@@ -262,6 +308,8 @@ export interface ImageAppData {
   folderMeta: Record<string, ImageFolder>
   sortKey: ImageSortKey
   sortDesc: boolean
+  sortKey2: ImageSortKey | null
+  sortDesc2: boolean
   addedTime: Record<string, number>
   pinned: string[]
   hidden: string[]
@@ -285,6 +333,8 @@ export const DEFAULT_IMAGE_APP_DATA: ImageAppData = {
   folderMeta: {},
   sortKey: 'name',
   sortDesc: false,
+  sortKey2: null,
+  sortDesc2: false,
   addedTime: {},
   pinned: [],
   hidden: [],
@@ -314,6 +364,7 @@ export const IPC = {
   DATA_TOGGLE_ALL_HIDE:   'data:toggleAllHide',
   DATA_BATCH_CLEAR:       'data:batchClear',
   DATA_BATCH_STATUS:      'data:batchStatus',
+  DATA_SET_SORT:          'data:setSort',
   LIBRARY_SCAN:           'library:scan',
   LIBRARY_GET_DURATION:   'library:getDuration',
   LIBRARY_GET_THUMBNAIL:  'library:getThumbnail',
@@ -322,8 +373,12 @@ export const IPC = {
   SETTINGS_PICK_FOLDER:   'settings:pickFolder',
   SETTINGS_PICK_PLAYER:   'settings:pickPlayer',
   SETTINGS_PICK_IMAGE:    'settings:pickImage',
+  SETTINGS_PICK_BG_IMAGE:  'settings:pickBgImage',
+  SETTINGS_PICK_BG_FOLDER: 'settings:pickBgFolder',
+  SETTINGS_LIST_IMAGES_IN_FOLDER: 'settings:listImagesInFolder',
   PLAYER_LAUNCH:          'player:launch',
   PLAYER_TITLE_CHANGED:   'player:titleChanged',
+  PLAYER_PLAYBACK_ELAPSED: 'player:playbackElapsed',
   WINDOW_CONTEXT_MENU:    'window:contextMenu',
   BANGUMI_SEARCH:         'bangumi:search',
   BANGUMI_GET_SUBJECT:    'bangumi:getSubject',

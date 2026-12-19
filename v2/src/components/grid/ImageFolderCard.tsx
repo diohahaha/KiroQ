@@ -1,3 +1,4 @@
+import { queueCover } from '@/utils/coverQueue'
 /**
  * 图片文件夹卡片 — 结构照抄 AnimeCard.tsx，封面/角标逻辑替换为图片库版本。
  */
@@ -6,9 +7,12 @@ import { motion } from 'framer-motion'
 import type { ImageFolder, ImageTagDef } from '@shared/types'
 import { TagBadges, WatchedBadge } from './TagBadges'
 import { cleanImageDisplayName } from '@/utils/cleanImageName'
+import { formatFolderReadingLabel, type FolderReadingEntry } from '@/utils/folderReadingHistory'
 
 interface ImageFolderCardProps {
   folderPath: string
+  /** 仅详情页的子文件夹卡片传入；图库首页不展示。 */
+  lastOpenedEntry?: FolderReadingEntry
   meta: ImageFolder | null
   isPinned: boolean
   isHidden: boolean
@@ -29,7 +33,7 @@ interface ImageFolderCardProps {
 
 export const ImageFolderCard = forwardRef<HTMLDivElement, ImageFolderCardProps>(function ImageFolderCard({
   folderPath, meta, isPinned, isHidden, isWatched, tagDefs, showOriginalName,
-  onEnter, onContextMenu,
+  onEnter, onContextMenu, lastOpenedEntry,
   selectMode, isSelected, onSelectToggle,
   enableAnimation = true,
   onCoverResolved,
@@ -38,6 +42,7 @@ export const ImageFolderCard = forwardRef<HTMLDivElement, ImageFolderCardProps>(
   const [coverHash, setCoverHash] = useState<string | null>(meta?.cover || null)
   const rawName = meta?.name || folderPath.split(/[\\/]/).pop() || folderPath
   const displayName = showOriginalName ? rawName : cleanImageDisplayName(rawName)
+  const openedLabel = formatFolderReadingLabel(lastOpenedEntry)
   const resolvedRef = useRef(false)
   // 封面区比整卡窄 6px（左右各留 3px），高度按原比例 154:200 换算，标题+边距估算 50px
   const coverW = size - 6
@@ -50,10 +55,16 @@ export const ImageFolderCard = forwardRef<HTMLDivElement, ImageFolderCardProps>(
       return
     }
     let cancelled = false
-    window.api.imageGetFolderCover(folderPath).then(hash => {
+    queueCover(async () => {
+      if (cancelled) return null
+      return window.api.imageGetFolderCover(folderPath)
+    }, () => cancelled).then(hash => {
       if (cancelled) return
       if (hash) setCoverHash(hash)
       if (!resolvedRef.current) { resolvedRef.current = true; onCoverResolved?.() }
+    }).catch(err => {
+      console.error('[ImageFolderCard] 获取封面失败:', folderPath, err)
+      if (!cancelled && !resolvedRef.current) { resolvedRef.current = true; onCoverResolved?.() }
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -66,7 +77,7 @@ export const ImageFolderCard = forwardRef<HTMLDivElement, ImageFolderCardProps>(
 
   const content = (
     <div
-      className="relative rounded-lg border cursor-pointer transition-colors duration-150 flex flex-col select-none"
+      className="kq-poster relative rounded-lg border cursor-pointer transition-colors duration-150 flex flex-col select-none"
       style={{
         backgroundColor: isHidden ? 'var(--kq-hidden-card)' : 'var(--kq-bg-card)',
         borderColor: isSelected ? 'var(--kq-accent)' : isPinned ? 'var(--kq-border-pin)' : 'var(--kq-border)',
@@ -100,6 +111,16 @@ export const ImageFolderCard = forwardRef<HTMLDivElement, ImageFolderCardProps>(
         ) : (
           <div className="w-full h-full flex items-center justify-center"
             style={{ backgroundColor: 'var(--kq-bg-nav)', fontSize: Math.max(coverW * 0.22, 20) }}>📖</div>
+        )}
+        {openedLabel && (
+          <div
+            className={'absolute left-1 z-10 truncate rounded px-1.5 py-0.5 text-[10px] leading-tight text-white ' + (isWatched ? 'top-6' : 'top-1')}
+            style={{ maxWidth: coverW - (selectMode ? 32 : 8), backgroundColor: 'rgba(0,0,0,0.78)' }}
+            title={openedLabel}
+          >
+            <span aria-hidden="true">上次打开</span>
+            <span className="sr-only">{openedLabel}</span>
+          </div>
         )}
         <TagBadges tagIds={meta?.tags || []} allDefs={tagDefs} />
       </div>

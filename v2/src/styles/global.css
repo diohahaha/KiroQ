@@ -17,6 +17,13 @@ html, body, #root {
   -moz-osx-font-smoothing: auto;
 }
 
+/* 自定义背景图模式：机身透明，露出 App.tsx 里那层固定定位的背景图/底色，
+   各个面板（导航栏/卡片/工具栏...）此时用的 --kq-bg-* 已经是半透明 rgba
+   （settingsStore.ts applyTheme 里算好的），这里只需要把最外层这几个纯色去掉 */
+html.kq-custom-bg, html.kq-custom-bg body, html.kq-custom-bg #root {
+  background-color: transparent;
+}
+
 /* 自定义滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

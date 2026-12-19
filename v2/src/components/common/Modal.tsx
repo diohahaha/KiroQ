@@ -28,7 +28,7 @@ export function Modal({ open, onClose, children, className = '', closeOnOverlay 
           onClick={closeOnOverlay ? onClose : undefined}
         />
         <motion.div
-          className={`relative z-10 rounded-lg shadow-2xl border overflow-hidden max-h-[90vh] ${className}`}
+          role="dialog" aria-modal="true" className={`kq-modal relative z-10 rounded-lg shadow-2xl border overflow-hidden max-h-[90vh] ${className}`}
           style={{ backgroundColor: 'var(--kq-bg-card)', borderColor: 'var(--kq-border)' }}
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
           transition={{ duration: 0.12 }}>

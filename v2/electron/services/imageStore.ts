@@ -5,46 +5,37 @@
  * 如果签名不同，把下面 debounce(...) 换成你项目里的实际调用方式即可。
  */
 import { app } from 'electron'
-import * as fs from 'fs'
 import * as path from 'path'
 import type { ImageAppData, ImageFolder, ImageTagDef } from '../../shared/types'
 import { DEFAULT_IMAGE_APP_DATA } from '../../shared/types'
 import { debounce } from '../utils/debounce'
+import { ProtectedJsonStore } from './protectedJson'
+import { validateImageData } from './dataValidation'
 
 function dataFilePath(): string {
   return path.join(app.getPath('userData'), 'kiroq-image-data.json')
 }
 
 let cache: ImageAppData | null = null
+let disk: ProtectedJsonStore<ImageAppData> | undefined
+
+function diskStore(): ProtectedJsonStore<ImageAppData> {
+  return disk ??= new ProtectedJsonStore<ImageAppData>(dataFilePath(), validateImageData)
+}
 
 function load(): ImageAppData {
   if (cache) return cache
-  try {
-    const raw = fs.readFileSync(dataFilePath(), 'utf-8')
-    const parsed = JSON.parse(raw)
-    // 注意：typeFilter 是嵌套对象，不能直接浅合并——如果磁盘上是旧版本存的
-    // { image, archive, ebook }（还没有 video/other 字段），`{...DEFAULT, ...parsed}`
-    // 会用旧的 typeFilter 整个替换掉默认值，新增的 video/other 字段就丢了，
-    // 变成 undefined，导致筛选逻辑判断出错。这里单独把 typeFilter 深合并一层。
-    cache = {
-      ...DEFAULT_IMAGE_APP_DATA,
-      ...parsed,
-      typeFilter: { ...DEFAULT_IMAGE_APP_DATA.typeFilter, ...(parsed.typeFilter || {}) },
-    }
-  } catch {
-    cache = { ...DEFAULT_IMAGE_APP_DATA }
-  }
-  return cache!
+  const defaults = structuredClone(DEFAULT_IMAGE_APP_DATA)
+  const loaded = diskStore().load()
+  cache = { ...defaults, ...loaded, typeFilter: { ...defaults.typeFilter, ...loaded?.typeFilter } }
+  return cache
 }
 
 function writeNow(): void {
-  if (!cache) return
-  try {
-    fs.writeFileSync(dataFilePath(), JSON.stringify(cache, null, 2), 'utf-8')
-  } catch (e) {
-    console.error('[imageStore] write failed:', e)
-  }
+  if (cache) diskStore().save(cache)
 }
+
+export function imageStorageStatus() { load(); return diskStore().status }
 
 const debouncedWrite = debounce(writeNow, 500)
 
@@ -132,7 +123,9 @@ export function saveTagDefs(defs: ImageTagDef[]): void {
 
 export function saveImageFilter(partial: Partial<Pick<ImageAppData, 'autoFilterEmpty' | 'filterKeywords' | 'typeFilter'>>): void {
   const d = load()
-  Object.assign(d, partial)
+  if (partial.autoFilterEmpty !== undefined) d.autoFilterEmpty = partial.autoFilterEmpty
+  if (partial.filterKeywords !== undefined) d.filterKeywords = partial.filterKeywords
+  if (partial.typeFilter) d.typeFilter = { ...d.typeFilter, ...partial.typeFilter }
   persist()
 }
 
@@ -194,10 +187,17 @@ export function purgeImageReferences(paths: string[]): void {
   persist()
 }
 
-export function setImageSort(sortKey: ImageAppData['sortKey'], sortDesc: boolean): void {
+export function setImageSort(
+  sortKey: ImageAppData['sortKey'],
+  sortDesc: boolean,
+  sortKey2: ImageAppData['sortKey2'] = null,
+  sortDesc2: boolean = false,
+): void {
   const d = load()
   d.sortKey = sortKey
   d.sortDesc = sortDesc
+  d.sortKey2 = sortKey2
+  d.sortDesc2 = sortDesc2
   persist()
 }
 

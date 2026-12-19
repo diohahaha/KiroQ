@@ -3,60 +3,40 @@
  * 已核对旧版 DataManager：完整字段迁移
  */
 import { app } from 'electron'
-import * as fs from 'fs'
 import * as path from 'path'
 import { debounce } from '../utils/debounce'
+import { ProtectedJsonStore } from './protectedJson'
+import { validateVideoData } from './dataValidation'
 import type { AppData, AppSettings, AnimeFolder } from '../../shared/types'
 import { DEFAULT_APP_DATA, DEFAULT_SETTINGS } from '../../shared/types'
 
 const DATA_FILE_NAME = 'kiroq-data.json'
 
-let appData: AppData = { ...DEFAULT_APP_DATA, version: 1 }
+let appData: AppData = structuredClone(DEFAULT_APP_DATA)
+let disk: ProtectedJsonStore<AppData> | undefined
 
 function dataFilePath(): string {
   return path.join(app.getPath('userData'), DATA_FILE_NAME)
 }
 
-function loadFromDisk(): AppData | null {
-  const fp = dataFilePath()
-  if (!fs.existsSync(fp)) return null
-  try {
-    const raw = fs.readFileSync(fp, 'utf-8')
-    const data = JSON.parse(raw)
-    const merged = { ...DEFAULT_APP_DATA, ...data }
-    merged.folderMeta = merged.folderMeta || {}
-    merged.watched = merged.watched || {}
-    merged.pinned = Array.isArray(merged.pinned) ? merged.pinned : []
-    merged.hidden = Array.isArray(merged.hidden) ? merged.hidden : []
-    return merged as AppData
-  } catch (e) {
-    console.error('[store] load failed:', e)
-    return null
-  }
+function diskStore(): ProtectedJsonStore<AppData> {
+  return disk ??= new ProtectedJsonStore<AppData>(dataFilePath(), validateVideoData)
 }
 
 function writeToDisk(): void {
-  const fp = dataFilePath()
-  const dir = path.dirname(fp)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  const tmp = fp + '.tmp'
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(appData, null, 2), 'utf-8')
-    fs.renameSync(tmp, fp)
-  } catch (e) {
-    console.error('[store] write failed:', e)
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp) } catch {}
-  }
+  diskStore().save(appData)
 }
+
+export function videoStorageStatus() { return diskStore().status }
 
 const debouncedSave = debounce(writeToDisk, 500)
 
 // ── 公开 API ──
 
 export function initStore(): AppData {
-  const loaded = loadFromDisk()
+  const loaded = diskStore().load()
   if (loaded) {
-    appData = loaded
+    appData = { ...structuredClone(DEFAULT_APP_DATA), ...loaded }
   }
   console.log(`[store] loaded: root=${appData.root}, folders=${Object.keys(appData.folderMeta).length}`)
   return appData
@@ -113,6 +93,28 @@ export function markWatched(videoPath: string, folderPath: string): void {
     if (parent === p) break
     p = parent
   }
+  save()
+}
+
+let playbackSinceCheckpoint = 0
+
+export function actualPlaybackTotal(): number {
+  const total = appData.actualPlaybackMs ?? 0
+  return Number.isSafeInteger(total) && total >= 0 ? total : 0
+}
+
+export function addActualPlaybackTime(elapsedMs: number): number {
+  const total = actualPlaybackTotal()
+  if (!Number.isSafeInteger(elapsedMs) || elapsedMs <= 0 || elapsedMs > 2000) return total
+  appData.actualPlaybackMs = Math.min(Number.MAX_SAFE_INTEGER, total + elapsedMs)
+  playbackSinceCheckpoint += elapsedMs
+  if (playbackSinceCheckpoint >= 15000) checkpointActualPlayback()
+  return appData.actualPlaybackMs
+}
+
+export function checkpointActualPlayback(): void {
+  if (!playbackSinceCheckpoint) return
+  playbackSinceCheckpoint = 0
   save()
 }
 
@@ -180,9 +182,16 @@ export function recordAdded(folderPath: string): void {
   }
 }
 
-export function setSort(key: string, desc: boolean): void {
-  appData.sortKey = key as AppData['sortKey']
+export function setSort(
+  key: AppData['sortKey'],
+  desc: boolean,
+  key2: AppData['sortKey2'] = null,
+  desc2: boolean = false,
+): void {
+  appData.sortKey = key
   appData.sortDesc = desc
+  appData.sortKey2 = key2
+  appData.sortDesc2 = desc2
   save()
 }
 

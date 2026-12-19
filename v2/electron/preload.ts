@@ -32,11 +32,18 @@ const api = {
     ipcRenderer.invoke(IPC.DATA_BATCH_CLEAR, paths),
   batchSetStatus: (paths: string[], status: string): Promise<void> =>
     ipcRenderer.invoke(IPC.DATA_BATCH_STATUS, paths, status),
+  setSort: (
+    sortKey: AppData['sortKey'],
+    sortDesc: boolean,
+    sortKey2: AppData['sortKey2'],
+    sortDesc2: boolean,
+  ): Promise<void> =>
+    ipcRenderer.invoke(IPC.DATA_SET_SORT, sortKey, sortDesc, sortKey2, sortDesc2),
 
   // Library（支持扫描任意目录）
   scanFolder: (folder: string): Promise<ScanResult> =>
     ipcRenderer.invoke(IPC.LIBRARY_SCAN, folder),
-  countVideos: (folderPath: string): Promise<number> =>
+  countVideos: (folderPath: string): Promise<{ count: number; empty: boolean }> =>
     ipcRenderer.invoke(IPC.LIBRARY_COUNT_VIDEOS, folderPath),
   getDuration: (filePath: string): Promise<any> =>
     ipcRenderer.invoke(IPC.LIBRARY_GET_DURATION, filePath),
@@ -55,10 +62,25 @@ const api = {
     ipcRenderer.invoke(IPC.SETTINGS_PICK_PLAYER),
   pickImage: (): Promise<string | null> =>
     ipcRenderer.invoke(IPC.SETTINGS_PICK_IMAGE),
+  pickBgImage: (): Promise<string | null> =>
+    ipcRenderer.invoke(IPC.SETTINGS_PICK_BG_IMAGE),
+  pickBgFolder: (): Promise<string | null> =>
+    ipcRenderer.invoke(IPC.SETTINGS_PICK_BG_FOLDER),
+  wallpaperAccent: (file: string): Promise<string | null> => ipcRenderer.invoke('settings:wallpaperAccent', file),
+  listImagesInFolder: (folderPath: string): Promise<string[]> =>
+    ipcRenderer.invoke(IPC.SETTINGS_LIST_IMAGES_IN_FOLDER, folderPath),
   pickImageViewer: (): Promise<string | null> =>
     ipcRenderer.invoke(IPC.SETTINGS_PICK_IMAGE_VIEWER),
   pickEbookViewer: (): Promise<string | null> =>
     ipcRenderer.invoke(IPC.SETTINGS_PICK_EBOOK_VIEWER),
+
+  // Splash
+  pickSplashImage: (): Promise<string | null> =>
+    ipcRenderer.invoke('settings:pickSplashImage'),
+  pickSplashFolder: (): Promise<string | null> =>
+    ipcRenderer.invoke('settings:pickSplashFolder'),
+  saveSplashConfig: (cfg: { mode: string; path: string | null }): Promise<void> =>
+    ipcRenderer.invoke('settings:saveSplashConfig', cfg),
 
   // Player
   launchPlayer: (videoPath: string, folderPath: string): Promise<boolean> =>
@@ -67,6 +89,11 @@ const api = {
     const h = (_e: any, title: string) => cb(title)
     ipcRenderer.on(IPC.PLAYER_TITLE_CHANGED, h)
     return () => ipcRenderer.removeListener(IPC.PLAYER_TITLE_CHANGED, h)
+  },
+  onActualPlayback: (cb: (totalMs: number) => void): (() => void) => {
+    const h = (_e: unknown, total: number) => cb(total)
+    ipcRenderer.on(IPC.PLAYER_PLAYBACK_ELAPSED, h)
+    return () => ipcRenderer.removeListener(IPC.PLAYER_PLAYBACK_ELAPSED, h)
   },
   onPlayerClosed: (cb: () => void): (() => void) => {
     const h = () => cb()
@@ -123,8 +150,13 @@ const api = {
     ipcRenderer.invoke(IPC.IMAGE_DATA_SAVE_TAG_DEFS, defs),
   imageSaveFilter: (partial: Partial<Pick<ImageAppData, 'autoFilterEmpty' | 'filterKeywords' | 'typeFilter'>>): Promise<void> =>
     ipcRenderer.invoke(IPC.IMAGE_DATA_SAVE_FILTER, partial),
-  imageSetSort: (sortKey: ImageAppData['sortKey'], sortDesc: boolean): Promise<void> =>
-    ipcRenderer.invoke('imageData:setSort', sortKey, sortDesc),
+  imageSetSort: (
+    sortKey: ImageAppData['sortKey'],
+    sortDesc: boolean,
+    sortKey2: ImageAppData['sortKey2'],
+    sortDesc2: boolean,
+  ): Promise<void> =>
+    ipcRenderer.invoke('imageData:setSort', sortKey, sortDesc, sortKey2, sortDesc2),
   imageScanRoot: (root: string): Promise<ImageScanResult> =>
     ipcRenderer.invoke(IPC.IMAGE_LIBRARY_SCAN, root),
   imageScanFolder: (folderPath: string): Promise<ImageScanResult> =>
@@ -133,12 +165,20 @@ const api = {
     ipcRenderer.invoke(IPC.IMAGE_LIBRARY_GET_COVER, filePath),
   imageGetFolderCover: (folderPath: string): Promise<string | null> =>
     ipcRenderer.invoke('imageLibrary:getFolderCover', folderPath),
+  imageGetFolderStats: (folderPath: string): Promise<{ itemCount: number; totalSize: number; hasSubdirs: boolean }> =>
+    ipcRenderer.invoke('imageLibrary:getFolderStats', folderPath),
   imageOpenFile: (filePath: string, viewerPath: string | null): Promise<boolean> =>
     ipcRenderer.invoke(IPC.IMAGE_LIBRARY_OPEN_FILE, filePath, viewerPath),
   imageOpenErrorLog: (): Promise<void> =>
     ipcRenderer.invoke(IPC.IMAGE_LIBRARY_OPEN_ERROR_LOG),
+  imageClearErrorLog: (): Promise<void> =>
+    ipcRenderer.invoke('imageLibrary:clearErrorLog'),
   imageClearThumbnailCache: (): Promise<{ deleted: number }> =>
     ipcRenderer.invoke('imageLibrary:clearThumbnailCache'),
+  imageGetCacheSize: (): Promise<number> =>
+    ipcRenderer.invoke('imageLibrary:getCacheSize'),
+  imageOpenCacheFolder: (): Promise<void> =>
+    ipcRenderer.invoke('imageLibrary:openCacheFolder'),
   imageGetOversizedFiles: (folderPath: string): Promise<string[]> =>
     ipcRenderer.invoke('imageLibrary:getOversizedFiles', folderPath),
   imageRegenerateCover: (filePath: string): Promise<string | null> =>

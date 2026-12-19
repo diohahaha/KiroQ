@@ -66,7 +66,7 @@ export function WatchedBadge({ watched }: { watched: boolean }) {
   return (
     <div
       className="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] rounded font-medium z-10"
-      style={{ backgroundColor: 'rgba(0,0,0,0.65)', color: '#88cc88' }}
+      style={{ backgroundColor: 'rgba(0,0,0,0.65)', color: 'var(--kq-watch-badge, #88cc88)' }}
     >
       ✓ 已看
     </div>

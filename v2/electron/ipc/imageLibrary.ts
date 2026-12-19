@@ -10,18 +10,18 @@ import type { ImageAppData, ImageFolder, ImageTagDef } from '../../shared/types'
 import {
   getImageData, setImageRoot, setImageMeta,
   toggleImagePin, toggleImageHide,
-  batchToggleImagePin, batchToggleImageHide, purgeImageReferences,
+  batchToggleImagePin, batchToggleImageHide, purgeImageReferences, imageStorageStatus,
   setFolderTags, setFileTags,
   toggleFolderWatched, toggleFileWatched,
   saveTagDefs, saveImageFilter, setImageSort,
 } from '../services/imageStore'
-import { scanImageLibraryRoot, scanImageFolder, findRepresentativeFiles } from '../services/imageScanner'
+import { scanImageFolderAsync, scanImageLibraryRoot, scanImageFolder, findRepresentativeFiles, getFolderStats } from '../services/imageScanner'
 import { generateImageCover, clearFailedCache, MAX_ARCHIVE_SIZE } from '../services/imageCover'
 import { generateThumbnail, thumbnailExists, thumbnailPath } from '../services/thumbnail'
 import { generatePdfCover } from '../services/pdfCover'
 import { coverQueue, pdfQueue } from '../services/taskQueue'
 import { openImageResource } from '../services/imageOpener'
-import { getLogFilePath } from '../services/coverErrorLog'
+import { getLogFilePath, clearCoverErrorLog } from '../services/coverErrorLog'
 import * as path from 'path'
 import type { ImageResourceKind } from '../../shared/types'
 
@@ -91,39 +91,52 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC.IMAGE_DATA_SAVE_FILTER, async (_e, partial: Partial<ImageAppData>) =>
     saveImageFilter(partial as any))
 
-  ipcMain.handle('imageData:setSort', async (_e, sortKey: ImageAppData['sortKey'], sortDesc: boolean) => {
-    setImageSort(sortKey, sortDesc)
+  ipcMain.handle('imageData:setSort', async (
+    _e,
+    sortKey: ImageAppData['sortKey'],
+    sortDesc: boolean,
+    sortKey2: ImageAppData['sortKey2'],
+    sortDesc2: boolean,
+  ) => {
+    setImageSort(sortKey, sortDesc, sortKey2 ?? null, !!sortDesc2)
   })
 
-  // 批量删除：文件夹或文件路径混合都行，磁盘物理删除 + 清理引用数据
+  // Never fall back to permanent deletion, including folders and drives without a Recycle Bin.
   ipcMain.handle(IPC.IMAGE_DATA_BATCH_DELETE, async (_e, paths: string[]) => {
-    if (paths.length === 0) return []
+    const root = getImageData().root
+    if (!Array.isArray(paths) || !root || !path.isAbsolute(root) || paths.length === 0 || imageStorageStatus() === 'blocked') return []
+    const underRoot = (base: string, candidate: string, allowRoot = false) => {
+      const rel = path.relative(base, candidate)
+      return rel ? !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep) : allowRoot
+    }
+    const targets = Array.from(new Set(paths)).filter(p => typeof p === 'string' && path.isAbsolute(p) && underRoot(root, p))
+    if (!targets.length) return []
+    const realRoot = await fs.promises.realpath(root).catch(() => null)
+    if (!realRoot) return []
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: 'warning',
-      title: '确认删除',
-      message: `确定删除选中的 ${paths.length} 项？`,
-      detail: '文件会移入回收站，文件夹会被永久删除，此操作不可撤销。',
-      buttons: ['取消', '确定删除'],
-      defaultId: 0,
-      cancelId: 0,
+      title: '移入回收站',
+      message: '确定将选中的 ' + targets.length + ' 项移入回收站？',
+      detail: '文件和文件夹都会移入系统回收站，不能移入的项目会保留原处。',
+      buttons: ['取消', '移入回收站'], defaultId: 0, cancelId: 0,
     })
-    if (response !== 1) return []
+    if (response !== 1 || getImageData().root !== root || imageStorageStatus() === 'blocked') return []
 
     const results: string[] = []
-    for (const p of paths) {
+    for (const p of targets) {
       try {
-        const stat = fs.statSync(p)
-        if (stat.isDirectory()) {
-          fs.rmSync(p, { recursive: true, force: true })
-        } else {
-          await shell.trashItem(p) // 走回收站，比 unlink 安全
-        }
+        const absolute = path.resolve(p)
+        const realParent = await fs.promises.realpath(path.dirname(absolute))
+        if (!underRoot(realRoot, realParent, true)) continue
+        await shell.trashItem(absolute)
         results.push(p)
-      } catch (e) {
-        console.warn('[imageLibrary] batchDelete failed:', p, e)
-      }
+      } catch (e) { console.warn('[imageLibrary] trash failed:', p, e) }
     }
-    purgeImageReferences(results)
+    if (results.length) purgeImageReferences(results)
+    if (results.length !== targets.length) {
+      void dialog.showMessageBox(mainWindow, { type: 'info', title: '部分项目未移入回收站',
+        message: (targets.length - results.length) + ' 项未能移入回收站。KiroQ 没有永久删除这些项目。' }).catch(() => {})
+    }
     return results
   })
 
@@ -133,7 +146,12 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
 
   // 详情页扫描单个文件夹（子文件夹 + 图片/压缩包/电子书文件）
   ipcMain.handle('imageLibrary:scanFolder', async (_e, folderPath: string) => {
-    return scanImageFolder(folderPath)
+    return scanImageFolderAsync(folderPath)
+  })
+
+  // 详情页筛选栏用：这个文件夹直属有多少项、直属文件总共多大（不递归子文件夹，见 imageScanner.ts 注释）
+  ipcMain.handle('imageLibrary:getFolderStats', async (_e, folderPath: string) => {
+    return getFolderStats(folderPath)
   })
 
   // 生成/读取封面：图片直接读原图，压缩包/epub 提取首图，视频复用 ffmpeg 缩略图，
@@ -141,6 +159,9 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC.IMAGE_LIBRARY_GET_COVER, async (_e, filePath: string) => {
     const ext = path.extname(filePath)
     const kind = classifyImageResource(ext)
+    // 图片文件直接用原图（kiroq://cover/），不需要生成缩略图缓存。
+    // 只有需要"提取"的类型（压缩包/视频/PDF）才走缓存。
+    if (kind === 'image') return filePath
     const hash = crypto.createHash('md5').update(filePath).digest('hex')
     return generateCoverForAnyKind(filePath, kind, hash)
   })
@@ -154,6 +175,11 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
   // 用 showItemInFolder 打开所在目录比直接打开文件更稳妥）
   ipcMain.handle(IPC.IMAGE_LIBRARY_OPEN_ERROR_LOG, async () => {
     shell.showItemInFolder(getLogFilePath())
+  })
+
+  // 清空封面失败日志——日志是一直追加写的，攒久了翻起来太费劲，给个手动清空入口
+  ipcMain.handle('imageLibrary:clearErrorLog', async () => {
+    clearCoverErrorLog()
   })
 
   // 清空缩略图缓存目录（视频缩略图 + 图片库封面共用同一个缓存目录）。
@@ -178,6 +204,28 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
     }
 
     return { deleted }
+  })
+
+  // 获取缩略图缓存目录总大小（字节），给设置弹窗实时看当前缓存占用多少磁盘
+  ipcMain.handle('imageLibrary:getCacheSize', async () => {
+    const dir = path.dirname(thumbnailPath('probe'))
+    let total = 0
+    try {
+      const files = fs.readdirSync(dir)
+      for (const f of files) {
+        try { total += fs.statSync(path.join(dir, f)).size } catch { /* skip */ }
+      }
+    } catch { /* 目录还没创建 */ }
+    return total
+  })
+
+  // 在资源管理器中打开缩略图缓存目录
+  ipcMain.handle('imageLibrary:openCacheFolder', async () => {
+    const dir = path.dirname(thumbnailPath('probe'))
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+      shell.openPath(dir)
+    } catch { /* ignore */ }
   })
 
   // 找出这个文件夹里"因为超过体积上限被自动跳过"的候选文件（压缩包/电子书 且 超过阈值 且 还没封面缓存），

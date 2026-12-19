@@ -1,6 +1,7 @@
 /**
  * Settings IPC handlers
  */
+import { wallpaperAccent } from '../services/wallpaperAccent'
 import { app, shell } from 'electron'
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import * as path from 'path'
@@ -37,6 +38,36 @@ export function registerSettingsIpc(mainWindow: BrowserWindow): void {
     return result.filePaths[0]
   })
 
+  // ── 自定义背景图 ──
+  ipcMain.handle(IPC.SETTINGS_PICK_BG_IMAGE, async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择背景图片',
+      filters: [{ name: '图片文件', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'] }],
+      properties: ['openFile'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle(IPC.SETTINGS_PICK_BG_FOLDER, async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择背景图片文件夹（每次启动随机换一张）',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  // 列出文件夹内的图片文件名（用于 folder 模式启动时随机选一张）
+  ipcMain.handle('settings:wallpaperAccent', (_e, file: string) => wallpaperAccent(file))
+  ipcMain.handle(IPC.SETTINGS_LIST_IMAGES_IN_FOLDER, async (_e, folderPath: string) => {
+    try {
+      const IMG_RE = /\.(jpe?g|png|webp|bmp|gif)$/i
+      const files = (await fs.promises.readdir(folderPath)).filter(f => IMG_RE.test(f))
+      return files.map(f => path.join(folderPath, f))
+    } catch { return [] }
+  })
+
   // ── 图片库：图片/压缩包查看器 + 电子书阅读器 ──
   ipcMain.handle(IPC.SETTINGS_PICK_IMAGE_VIEWER, async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
@@ -56,6 +87,33 @@ export function registerSettingsIpc(mainWindow: BrowserWindow): void {
     })
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths[0]
+  })
+
+  // 启动画面：选单张图
+  ipcMain.handle('settings:pickSplashImage', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择启动画面图片',
+      filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'] }],
+      properties: ['openFile'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  // 启动画面：选文件夹
+  ipcMain.handle('settings:pickSplashFolder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择启动画面图片文件夹',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  // 启动画面：保存配置到主进程可读的位置
+  ipcMain.handle('settings:saveSplashConfig', async (_e, cfg: { mode: string; path: string | null }) => {
+    const fp = path.join(app.getPath('userData'), 'splash.json')
+    try { fs.writeFileSync(fp, JSON.stringify(cfg), 'utf-8') } catch {}
   })
 
   ipcMain.handle(IPC.SETTINGS_GET, async () => {

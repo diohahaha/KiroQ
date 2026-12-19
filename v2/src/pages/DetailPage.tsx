@@ -1,3 +1,4 @@
+import { compareNames } from '@shared/sort'
 /**
  * 详情页 — 已核对旧版 ui/detail.py + ui/video_list.py
  */
@@ -9,20 +10,40 @@ import { useNavigationStore } from '@/state/navigationStore'
 import { useUiStore } from '@/state/uiStore'
 import { useSettingsStore } from '@/state/settingsStore'
 import { useContextMenu } from '@/hooks/useContextMenu'
+import { useVideoThumbnail } from '@/hooks/useVideoThumbnail'
 import { np, joinPath } from '@/utils/path'
 import { cleanSearchKeyword, cleanDisplayName } from '@/utils/cleanName'
 
 interface Props { folderPath: string }
 
-/** 秒 → MM:SS 或 H:MM:SS */
+/** 秒 → MM:SS 或 H:MM:SS (增加了非数字保护) */
 function fmtDur(sec: number): string {
+  if (typeof sec !== 'number' || isNaN(sec)) return '0:00'
   const s = Math.floor(sec); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60)
   const ss = s % 60
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
 }
 
+function EpisodeThumbnail({ videoPath, fileName, durationSec }: {
+  videoPath: string; fileName: string; durationSec?: number
+}) {
+  const { targetRef, thumbnailSrc, onThumbnailError } = useVideoThumbnail(videoPath, 360, 240)
+  return (
+    <div ref={targetRef} className="w-full h-[120px] relative overflow-hidden" style={{ backgroundColor: 'var(--kq-bg-nav)' }}>
+      {thumbnailSrc ? (
+        <img src={thumbnailSrc} alt={fileName} className="w-full h-full object-cover" onError={onThumbnailError} />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center text-3xl">🎞️</div>
+      )}
+      {durationSec !== undefined && durationSec > 0 && <span className="absolute bottom-1 right-1 px-1 text-[10px] rounded" style={{ backgroundColor: '#111', color: '#eee' }}>{fmtDur(durationSec)}</span>}
+    </div>
+  )
+}
+
 export function DetailPage({ folderPath }: Props) {
-  const fp = np(folderPath)
+  // 极端保护：防止路由传入 undefined 导致 np() 报错
+  const fp = folderPath ? np(folderPath) : ''
+
   const data = useLibraryStore(s => s.data)
   const refresh = useLibraryStore(s => s.refresh)
   const updateMeta = useLibraryStore(s => s.updateMeta)
@@ -31,47 +52,40 @@ export function DetailPage({ folderPath }: Props) {
   const push = useNavigationStore(s => s.push)
   const openModal = useUiStore(s => s.openModal)
   const setEditFolderPath = useUiStore(s => s.setEditFolderPath)
+  const filterQuery = useUiStore(s => s.filterQuery)
   const { show } = useContextMenu()
 
-  const meta = data.folderMeta[fp]
-  const dn = meta?.name || fp.split('\\').pop() || fp
-  const watchedList: string[] = data.watched[fp] || []
+  // 安全获取元数据与已看列表，防止未加载时崩溃
+  const meta = data?.folderMeta?.[fp]
+  const folderName = fp ? fp.split(/[\\/]/).pop() || fp : ''
+  const dn = meta?.name || folderName
+  const watchedList: string[] = data?.watched?.[fp] || []
 
   const [subdirs, setSubdirs] = useState<string[]>([])
   const [videos, setVideos] = useState<string[]>([])
   const [viewMode, setViewMode] = useState<'list'|'grid'>(meta?.videoViewMode || 'list')
-  const [sortDesc, setSortDesc] = useState(false)
+  const [sortDesc, setSortDesc] = useState(
+    () => localStorage.getItem(`kq-video-detail-sort:${folderPath}`) === 'desc'
+  )
   const [selectMode, setSelectMode] = useState(false)
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [durations, setDurations] = useState<Record<string, number>>({})
-  const [thumbHashes, setThumbHashes] = useState<Record<string, string>>({})
-  // 缩略图第一次加载失败时的重试计数 / 最终放弃标记——ffmpeg 后台截帧是异步的，
-  // 第一次请求时文件经常还没生成完（404），隔一小段时间自动重试几次就能刷出来，
-  // 不用再重新进文件夹
-  const [thumbRetry, setThumbRetry] = useState<Record<string, number>>({})
-  const [thumbFailed, setThumbFailed] = useState<Record<string, boolean>>({})
-  const handleThumbError = useCallback((key: string) => {
-    setThumbRetry(prev => {
-      const n = prev[key] || 0
-      if (n >= 6) { setThumbFailed(f => ({ ...f, [key]: true })); return prev }
-      setTimeout(() => setThumbRetry(p => ({ ...p, [key]: (p[key] || 0) + 1 })), 800)
-      return prev
-    })
-  }, [])
+  // 每个番剧文件夹单独记一份文件名排序方向
+  useEffect(() => {
+    localStorage.setItem(`kq-video-detail-sort:${folderPath}`, sortDesc ? 'desc' : 'asc')
+  }, [sortDesc, folderPath])
 
   const doScan = useCallback(async () => {
-    const r = await window.api.scanFolder(fp)
-    if (r) { setSubdirs(r.subdirs || []); setVideos(r.videos || []) }
+    if (!fp) return
+    try {
+      const r = await window.api.scanFolder(fp)
+      if (r) { setSubdirs(r.subdirs || []); setVideos(r.videos || []) }
+    } catch { /* skip */ }
   }, [fp])
 
   useEffect(() => { doScan() }, [doScan])
 
-  // fp 变化（切换文件夹）时同步重置临时 UI 状态——注意这里不用 useEffect。
-  // useEffect 要等这一帧画到屏幕上之后才会执行，用户会先看见一帧"标题已经
-  // 换成新文件夹、列表还是旧文件夹内容"的画面，肉眼就是切换时闪一下。
-  // 改成 render 阶段直接比较 fp 和上次渲染的 fp，不一致就立刻同步清空
-  // （这是 React 官方推荐的"根据 prop 变化调整 state"写法），保证清空后
-  // 的这一帧才会被画出来，不会露出旧内容。
+  // fp 变化时重置状态
   const [prevFp, setPrevFp] = useState(fp)
   if (fp !== prevFp) {
     setPrevFp(fp)
@@ -82,12 +96,12 @@ export function DetailPage({ folderPath }: Props) {
     setVideos([])
   }
 
-  // 自动抓取（进入未抓取的文件夹时）
+  // 自动抓取 Bangumi 信息
   const settings = useSettingsStore()
   const [autoFetching, setAutoFetching] = useState(false)
   useEffect(() => {
-    if (!settings.autoFetch || !meta || meta.fetched) return
-    const kw = cleanSearchKeyword(meta.name || fp.split('\\').pop() || '')
+    if (!settings?.autoFetch || !meta || meta.fetched || !fp) return
+    const kw = cleanSearchKeyword(meta.name || folderName)
     if (!kw) return
     let cancelled = false
     setAutoFetching(true)
@@ -117,28 +131,17 @@ export function DetailPage({ folderPath }: Props) {
     }
     run()
     return () => { cancelled = true }
-  }, [fp, meta?.fetched])
+  }, [fp, meta?.fetched, settings?.autoFetch, folderName, updateMeta])
 
-  // 触发缩略图生成 + 收集 hash
+  // 后台扫描视频时长 (已修复无限循环扫描)
   useEffect(() => {
-    for (const v of videos) {
-      const vp = joinPath(fp, v)
-      const hashKey = `${vp}|360|240`
-      if (thumbHashes[hashKey]) continue // 已有不重复请求
-      window.api.getThumbnail(vp, 360, 240).then(hash => {
-        if (hash) setThumbHashes(prev => ({ ...prev, [hashKey]: hash }))
-      }).catch(() => {})
-    }
-  }, [videos, fp])
-
-  // 后台扫描视频时长
-  useEffect(() => {
+    if (!fp || videos.length === 0) return
     let cancelled = false
     const scan = async () => {
       for (const v of videos) {
         if (cancelled) return
         const vp = joinPath(fp, v)
-        const cached = data.videoDurations[vp]
+        const cached = data?.videoDurations?.[vp]
         if (cached != null && cached > 0) {
           setDurations(prev => ({ ...prev, [vp]: cached }))
           continue
@@ -153,20 +156,44 @@ export function DetailPage({ folderPath }: Props) {
     }
     scan()
     return () => { cancelled = true }
-  }, [videos, fp])
+  }, [videos, fp]) // 不能把 data?.videoDurations 加入依赖
 
-  // 累计观看时间
+  // 播放器关闭后自动刷新已看状态
+  useEffect(() => {
+    const unsub = window.api.onPlayerClosed(() => {
+      refresh()
+    })
+    return unsub
+  }, [refresh])
+
+  // 已看条目的媒体长度，不是实际播放累计
   const totalSec = useMemo(() => {
     let s = 0
     for (const vp of watchedList) {
-      s += durations[vp] || data.videoDurations[vp] || 0
+      s += durations[vp] || data?.videoDurations?.[vp] || 0
     }
     return s
-  }, [watchedList, durations, data.videoDurations])
+  }, [watchedList, durations, data?.videoDurations])
 
-  const sortedVideos = useMemo(() =>
-    [...videos].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }) * (sortDesc ? -1 : 1))
-  , [videos, sortDesc])
+  const sortedVideos = useMemo(() => {
+    let list = [...videos]
+    if (filterQuery) {
+      const q = filterQuery.toLowerCase()
+      list = list.filter(v => v.toLowerCase().includes(q))
+    }
+    return list.sort((a, b) => compareNames(a, b) * (sortDesc ? -1 : 1))
+  }, [videos, sortDesc, filterQuery])
+
+  // 子文件夹过滤
+  const filteredSubdirs = useMemo(() => {
+    if (!filterQuery) return subdirs
+    const q = filterQuery.toLowerCase()
+    return subdirs.filter(d => {
+      const smeta = data?.folderMeta?.[joinPath(fp, d)]
+      const displayName = smeta?.name || d
+      return displayName.toLowerCase().includes(q) || d.toLowerCase().includes(q)
+    })
+  }, [subdirs, filterQuery, fp, data?.folderMeta])
 
   const firstUnwatched = videos.find(v => !watchedList.includes(joinPath(fp, v))) || videos[0]
 
@@ -189,7 +216,6 @@ export function DetailPage({ folderPath }: Props) {
     if (r === 'delete') { if (await window.api.deleteFile(vp)) doScan() }
     if (r === 'toggle') {
       if (isW) {
-        // 标记未看：从 watched 列表移除
         const newList = watchedList.filter(p => p !== vp)
         await (window.api as any).setWatched?.(fp, newList) || clearWatched(fp)
       } else {
@@ -203,21 +229,27 @@ export function DetailPage({ folderPath }: Props) {
   // 文件夹右键
   const folderCtx = useCallback(async (e: React.MouseEvent, fPath: string, fName: string) => {
     e.preventDefault()
+    const pinnedList = data?.pinned || []
+    const hiddenList = data?.hidden || []
     const r = await show([
-      { id: 'pin', label: data.pinned.includes(fPath) ? '📌 取消置顶' : '📌 置顶' },
-      { id: 'hide', label: data.hidden.includes(fPath) ? '👁 取消隐藏' : '👁 隐藏' },
+      { id: 'pin', label: pinnedList.includes(fPath) ? '📌 取消置顶' : '📌 置顶' },
+      { id: 'hide', label: hiddenList.includes(fPath) ? '👁 取消隐藏' : '👁 隐藏' },
       { id: 'sep', label: '', type: 'separator' },
       { id: 'enter', label: '📂 进入' },
     ])
     if (r === 'pin') { await window.api.togglePin(fPath); doScan() }
     if (r === 'hide') { await window.api.toggleHide(fPath); doScan() }
     if (r === 'enter') push({ path: fPath, name: fName })
-  }, [show, data, push, doScan])
+  }, [show, data?.pinned, data?.hidden, push, doScan])
+
+  if (!fp) {
+    return <div className="flex-1 flex items-center justify-center text-sm" style={{ color: 'var(--kq-empty-text)' }}>无效的文件夹路径</div>
+  }
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {/* 头部 — 复制旧版 _render_header */}
-      <div className="border-b shrink-0" style={{ backgroundColor: 'var(--kq-bg-detail)', borderColor: 'var(--kq-border)' }}>
+      {/* 头部 */}
+      <div className="kq-detail border-b shrink-0" style={{ backgroundColor: 'var(--kq-bg-detail)', borderColor: 'var(--kq-border)' }}>
         <div className="flex gap-4 p-5">
           {/* 封面 */}
           <div className="shrink-0 rounded-lg overflow-hidden" style={{ width: 130, height: 185 }}>
@@ -232,7 +264,7 @@ export function DetailPage({ folderPath }: Props) {
           <div className="flex-1 min-w-0 space-y-2">
             <div className="flex items-start gap-2">
               <h1 className="text-xl font-bold truncate" style={{ color: 'var(--kq-text-primary)' }}>{dn}</h1>
-              {meta?.link && <a href={meta.link} target="_blank" className="p-1 rounded shrink-0"><ExternalLink size={14} color="var(--kq-text-dim)" /></a>}
+              {meta?.link && <a href={meta.link} target="_blank" rel="noreferrer" className="p-1 rounded shrink-0"><ExternalLink size={14} color="var(--kq-text-dim)" /></a>}
             </div>
 
             {(meta?.rating || meta?.note) && (
@@ -244,7 +276,7 @@ export function DetailPage({ folderPath }: Props) {
             <div className="text-xs" style={{ color: 'var(--kq-text-muted)' }}>
               {videos.length > 0 && `📺 ${watchedList.length}/${videos.length} 集已看`}
               {subdirs.length > 0 && `  ·  📂 ${subdirs.length} 个子文件夹`}
-              {totalSec > 0 && `  ·  ⏱ ${Math.floor(totalSec / 60)} 分钟`}
+              {totalSec > 0 && `  ·  已看条目片长共 ${Math.floor(totalSec / 60)} 分钟`}
             </div>
 
             {meta?.desc ? (
@@ -263,7 +295,7 @@ export function DetailPage({ folderPath }: Props) {
                 </span>
               )}
               {firstUnwatched && (
-                <button onClick={() => window.api.launchPlayer(joinPath(fp, firstUnwatched), fp)}
+                <button onClick={() => { const vp = joinPath(fp, firstUnwatched); window.api.launchPlayer(vp, fp); markWatched(vp, fp) }}
                   className="flex items-center gap-2 px-4 py-1.5 rounded-md text-white text-sm font-medium hover:opacity-90 max-w-full"
                   style={{ backgroundColor: 'var(--kq-btn)' }}>
                   <Play size={14} fill="white" className="shrink-0" />
@@ -283,7 +315,7 @@ export function DetailPage({ folderPath }: Props) {
       {/* 内容区 */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
         {/* 视频列表/宫格 */}
-        {videos.length > 0 && (
+        {sortedVideos.length > 0 && (
           <div>
             <div className="flex items-center gap-2 mb-2">
               <span className="text-sm font-bold" style={{ color: 'var(--kq-text-dim)' }}>📺 视频文件</span>
@@ -305,17 +337,14 @@ export function DetailPage({ folderPath }: Props) {
                 {sortedVideos.map((v, i) => {
                   const vp = joinPath(fp, v)
                   const isW = watchedList.includes(vp)
-                  const dur = durations[vp] || data.videoDurations[vp]
+                  const dur = durations[vp] || data?.videoDurations?.[vp]
                   const isSel = sel.has(vp)
                   const rowBg = isSel ? 'var(--kq-accent)' : i % 2 === 0 ? 'var(--kq-row-even)' : 'var(--kq-row-odd)'
                   const textColor = isSel ? '#fff' : isW ? 'var(--kq-watched-text)' : 'var(--kq-text-primary)'
                   return (
                     <div key={v}
                       className="flex items-center gap-2 px-3 py-[7px] text-xs cursor-pointer select-none transition-colors"
-                      style={{
-                        backgroundColor: rowBg,
-                        color: textColor,
-                      }}
+                      style={{ backgroundColor: rowBg, color: textColor }}
                       onMouseEnter={e => { if (!isSel) e.currentTarget.style.backgroundColor = 'var(--kq-row-hover)' }}
                       onMouseLeave={e => { if (!isSel) e.currentTarget.style.backgroundColor = i % 2 === 0 ? 'var(--kq-row-even)' : 'var(--kq-row-odd)' }}
                       onClick={() => {
@@ -323,7 +352,6 @@ export function DetailPage({ folderPath }: Props) {
                       }}
                       onDoubleClick={() => { if (!selectMode) { window.api.launchPlayer(vp, fp); markWatched(vp, fp) } }}
                       onContextMenu={e => videoCtx(e, vp)}>
-                      {/* 选择指示器 — 复刻旧版 ●/☑ */}
                       <span className="w-[18px] h-[18px] rounded flex items-center justify-center text-[10px] font-bold shrink-0"
                         style={selectMode ? {
                           backgroundColor: isSel ? 'rgba(255,255,255,0.3)' : 'var(--kq-cb-unchecked)',
@@ -336,7 +364,7 @@ export function DetailPage({ folderPath }: Props) {
                         {selectMode ? (isSel ? '✓' : '') : (isW ? '' : '●')}
                       </span>
                       <span className="flex-1 truncate">{v}</span>
-                      {dur > 0 && <span className="text-[10px] shrink-0 opacity-70" style={{ color: isSel ? 'rgba(255,255,255,0.8)' : 'var(--kq-text-dim)' }}>{fmtDur(dur)}</span>}
+                      {dur !== undefined && dur > 0 && <span className="text-[10px] shrink-0 opacity-70" style={{ color: isSel ? 'rgba(255,255,255,0.8)' : 'var(--kq-text-dim)' }}>{fmtDur(dur)}</span>}
                       {isW && <span className="text-[10px] shrink-0 opacity-80" style={{ color: isSel ? 'rgba(255,255,255,0.9)' : 'var(--kq-watched-fg)' }}>✓ 已看</span>}
                     </div>
                   )
@@ -346,7 +374,7 @@ export function DetailPage({ folderPath }: Props) {
               <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
                 {sortedVideos.map(v => {
                   const vp = joinPath(fp, v); const isW = watchedList.includes(vp)
-                  const dur = durations[vp] || data.videoDurations[vp]
+                  const dur = durations[vp] || data?.videoDurations?.[vp]
                   return (
                     <div key={v} className="rounded-lg border overflow-hidden cursor-pointer relative transition-colors duration-150"
                       style={{ borderColor: sel.has(vp) ? 'var(--kq-accent)' : 'var(--kq-border)', borderWidth: sel.has(vp) ? 2 : 1, backgroundColor: 'var(--kq-bg-card)' }}
@@ -361,18 +389,7 @@ export function DetailPage({ folderPath }: Props) {
                           {sel.has(vp) ? '✓' : ''}
                         </div>
                       )}
-                      <div className="w-full h-[120px] relative overflow-hidden" style={{ backgroundColor: 'var(--kq-bg-nav)' }}>
-                        {thumbHashes[`${vp}|360|240`] && !thumbFailed[`${vp}|360|240`] ? (
-                          <img key={thumbRetry[`${vp}|360|240`] || 0}
-                            src={`kiroq://thumbnail/${thumbHashes[`${vp}|360|240`]}`} alt={v}
-                            className="w-full h-full object-cover"
-                            onError={() => handleThumbError(`${vp}|360|240`)} />
-                        ) : null}
-                        {(!thumbHashes[`${vp}|360|240`] || thumbFailed[`${vp}|360|240`]) && (
-                          <div className="absolute inset-0 flex items-center justify-center text-3xl">🎞️</div>
-                        )}
-                        {dur > 0 && <span className="absolute bottom-1 right-1 px-1 text-[10px] rounded" style={{ backgroundColor: '#111', color: '#eee' }}>{fmtDur(dur)}</span>}
-                      </div>
+                      <EpisodeThumbnail videoPath={vp} fileName={v} durationSec={dur} />
                       {isW && <div className="text-center text-[10px] py-0.5" style={{ backgroundColor: 'var(--kq-watched-bg)', color: 'var(--kq-watched-fg)' }}>✓ 已看</div>}
                       <div className="p-2 text-[11px] font-medium leading-snug line-clamp-3" style={{ color: 'var(--kq-text-primary)' }} title={v}>{v}</div>
                     </div>
@@ -384,24 +401,26 @@ export function DetailPage({ folderPath }: Props) {
         )}
 
         {/* 子文件夹 */}
-        {subdirs.length > 0 && (
+        {filteredSubdirs.length > 0 && (
           <>
-            {videos.length > 0 && <hr style={{ borderColor: 'var(--kq-sep-color)' }} />}
+            {sortedVideos.length > 0 && <hr style={{ borderColor: 'var(--kq-sep-color)' }} />}
             <div>
               <span className="text-sm font-bold" style={{ color: 'var(--kq-text-dim)' }}>📂 子文件夹</span>
               <div className="mt-2 flex flex-wrap gap-3">
-                {subdirs.map(d => {
+                {filteredSubdirs.map(d => {
                   const sfp = joinPath(fp, d)
-                  const smeta = data.folderMeta[sfp] || null
-                  const swl = data.watched[sfp] || []
+                  const smeta = data?.folderMeta?.[sfp] || null
+                  const swl = data?.watched?.[sfp] || []
+                  const pinnedList = data?.pinned || []
+                  const hiddenList = data?.hidden || []
                   return (
                     <AnimeCard
                       key={sfp}
                       folderPath={sfp}
                       displayName={smeta?.name || cleanDisplayName(d)}
                       meta={smeta}
-                      isPinned={data.pinned.includes(sfp)}
-                      isHidden={data.hidden.includes(sfp)}
+                      isPinned={pinnedList.includes(sfp)}
+                      isHidden={hiddenList.includes(sfp)}
                       watchedCount={swl.length}
                       totalVideos={0}
                       onEnter={() => push({ path: sfp, name: smeta?.name || d })}
@@ -415,8 +434,10 @@ export function DetailPage({ folderPath }: Props) {
           </>
         )}
 
-        {subdirs.length === 0 && videos.length === 0 && (
-          <div className="text-center py-10 text-sm" style={{ color: 'var(--kq-empty-text)' }}>这个文件夹是空的</div>
+        {filteredSubdirs.length === 0 && sortedVideos.length === 0 && (
+          <div className="text-center py-10 text-sm" style={{ color: 'var(--kq-empty-text)' }}>
+            {filterQuery ? '没有搜索到符合条件的内容' : '这个文件夹是空的'}
+          </div>
         )}
       </div>
 
@@ -434,7 +455,6 @@ export function DetailPage({ folderPath }: Props) {
             setSelectMode(false); setSel(new Set()); refresh()
           }} className="px-2 py-1 text-xs rounded text-white" style={{ backgroundColor: 'var(--kq-btn-toggle-a)' }}>✓ 标记已看</button>
           <button onClick={async () => {
-            // 标记未看
             for (const vp of sel) await clearWatched(fp)
             setSelectMode(false); setSel(new Set()); refresh()
           }} className="px-2 py-1 text-xs rounded text-white" style={{ backgroundColor: 'var(--kq-btn-toggle-a)' }}>✗ 标记未看</button>

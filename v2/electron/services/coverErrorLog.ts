@@ -30,3 +30,13 @@ export function logCoverError(filePath: string, reason: string): void {
 export function getLogFilePath(): string {
   return logFilePath()
 }
+
+/** 设置里"清空失败日志"按钮用——日志是一直追加写的，攒久了翻起来太费劲，
+ * 提供一个手动清空的入口。文件本来就不存在（还没失败过）也算清空成功。 */
+export function clearCoverErrorLog(): void {
+  try {
+    fs.rmSync(logFilePath(), { force: true })
+  } catch (e) {
+    console.warn('[coverErrorLog] 清空日志失败:', e)
+  }
+}

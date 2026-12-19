@@ -1,3 +1,4 @@
+import { naturalSort } from '../../shared/sort'
 /**
  * 图片库扫描服务：遍历目录，一次 scandir 返回子目录 + 图片/压缩包/电子书文件。
  * 结构对齐 electron/services/scanner.ts（视频库），独立实现不共用状态。
@@ -8,11 +9,20 @@ import type { ImageScanResult } from '../../shared/types'
 import { classifyImageResource } from '../../shared/types'
 import { getImageData, recordImageAdded } from './imageStore'
 
-export function scanImageFolder(folder: string): ImageScanResult {
+export async function scanImageFolderAsync(folder: string): Promise<ImageScanResult> {
+  try {
+    return scanImageFolder(folder, await fs.promises.readdir(folder, { withFileTypes: true }))
+  } catch (error) {
+    console.warn('Directory scan failed', folder, error)
+    return { subdirs: [], files: [], readFailed: true }
+  }
+}
+
+export function scanImageFolder(folder: string, prefetched?: fs.Dirent[]): ImageScanResult {
   const subdirs: string[] = []
   const files: string[] = []
   try {
-    const entries = fs.readdirSync(folder, { withFileTypes: true })
+    const entries = prefetched ?? fs.readdirSync(folder, { withFileTypes: true })
     for (const entry of entries) {
       if (entry.isDirectory()) {
         subdirs.push(entry.name)
@@ -23,12 +33,33 @@ export function scanImageFolder(folder: string): ImageScanResult {
     }
   } catch (e) {
     console.warn(`[imageScanner] scanImageFolder(${folder}):`, e)
+    return { subdirs, files, readFailed: true }
   }
-  const naturalSort = (a: string, b: string) =>
-    a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
   subdirs.sort(naturalSort)
   files.sort(naturalSort)
   return { subdirs, files }
+}
+
+/**
+ * 文件夹统计信息，给详情页筛选栏"共 N 项 · 大小"用。
+ * 只统计直属项目（子文件夹本身算一项，不展开），大小只累加直属文件的体积——
+ * 不递归进子文件夹去算总大小，避免文件夹套得深、树很大的时候这一步本身
+ * 卡很久（每次进文件夹/每次删除刷新都要重新算一次）。子文件夹本身的大小
+ * 不计入 totalSize，只在文件夹名后面用文字标注"含子文件夹"提醒一下。
+ */
+export interface ImageFolderStats {
+  itemCount: number   // 直属子文件夹数 + 直属文件数
+  totalSize: number   // 直属文件的总字节数（不含子文件夹内部）
+  hasSubdirs: boolean // 有没有子文件夹（大小没把它们算进去，前端可以提示一下）
+}
+
+export function getFolderStats(folder: string): ImageFolderStats {
+  const { subdirs, files } = scanImageFolder(folder)
+  let totalSize = 0
+  for (const f of files) {
+    try { totalSize += fs.statSync(path.join(folder, f)).size } catch { /* 文件可能被移动/删除，跳过这一个 */ }
+  }
+  return { itemCount: subdirs.length + files.length, totalSize, hasSubdirs: subdirs.length > 0 }
 }
 
 /** 判断是否为有效图片文件夹（自动过滤：空文件夹 + 自定义关键词，不用视频库那套固定词表） */
@@ -49,8 +80,8 @@ export function isValidImageFolder(folderPath: string): boolean {
 }
 
 /** 扫描图片库根目录并记录首次出现时间 */
-export function scanImageLibraryRoot(root: string): ImageScanResult {
-  const result = scanImageFolder(root)
+export async function scanImageLibraryRoot(root: string): Promise<ImageScanResult> {
+  const result = await scanImageFolderAsync(root)
   for (const d of result.subdirs) {
     const fp = path.join(root, d)
     recordImageAdded(fp)

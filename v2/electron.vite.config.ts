@@ -12,6 +12,7 @@ export default defineConfig({
         input: {
           main: resolve(__dirname, 'electron/main.ts'),
           preload: resolve(__dirname, 'electron/preload.ts'),
+          'archive-cover-worker': resolve(__dirname, 'electron/services/archiveCoverWorker.ts'),
         },
       },
     },

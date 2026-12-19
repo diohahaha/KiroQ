@@ -36,6 +36,8 @@ export function migrateOldData(): MigrationResult & { data?: AppData } {
     folderMeta: {},
     sortKey: oldData.sort_key || 'name',
     sortDesc: oldData.sort_desc || false,
+    sortKey2: null,
+    sortDesc2: false,
     lastWatchedTime: {},
     addedTime: {},
     pinned: (oldData.pinned || []).map((p: string) => path.normalize(p)),
