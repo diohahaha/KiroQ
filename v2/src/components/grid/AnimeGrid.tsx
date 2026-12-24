@@ -9,6 +9,7 @@ import { useCallback, useState, useRef, useMemo } from 'react'
 import { AnimeCard } from './AnimeCard'
 import { RootVideoCard, getRootVideoCardHeight } from './RootVideoCard'
 import { RootVideoRow } from './RootVideoRow'
+import { FileSizeHeader } from './FileSizeColumn'
 import { VirtualGrid } from './VirtualGrid'
 import { VirtualList } from './VirtualList'
 import { ZoomSlider } from '@/components/common/ZoomSlider'
@@ -27,6 +28,7 @@ interface AnimeGridProps {
   rootPath: string
   dirNames: string[]
   videoNames: string[]
+  fileSizes: Record<string, number>
   data: AppData
   videoCounts?: Record<string, number>
   cleanDisplay: boolean
@@ -184,6 +186,7 @@ export function AnimeGrid(p: AnimeGridProps) {
         filePath={vp}
         isWatched={rootWatchedVideos.includes(vp)}
         durationSec={p.data.videoDurations[vp]}
+        sizeBytes={p.fileSizes[item.name]}
         onOpen={() => p.onVideoOpen(item.name)}
         onContextMenu={e => p.onVideoContextMenu(e, item.name)}
         even={i % 2 === 0}
@@ -227,6 +230,7 @@ export function AnimeGrid(p: AnimeGridProps) {
     <div className="relative w-full h-full" onWheel={scrollReveal.onWheel}>
       <VirtualList
         items={listItems}
+        header={<FileSizeHeader />}
         itemKey={itemKey}
         rowHeight={44}
         renderItem={renderItemList}

@@ -7,7 +7,7 @@ import { AnimeGrid } from '@/components/grid/AnimeGrid'
 import { useLibraryStore } from '@/state/libraryStore'
 import { useSettingsStore } from '@/state/settingsStore'
 import { useNavigationStore } from '@/state/navigationStore'
-import { useUiStore } from '@/state/uiStore'
+import { recycleVideoPath, useUiStore } from '@/state/uiStore'
 import { useContextMenu } from '@/hooks/useContextMenu'
 import { SORT_OPTIONS, DEFAULT_FILTER_KEYWORDS } from '@shared/types'
 import type { SortKey } from '@shared/types'
@@ -16,6 +16,8 @@ import { SortMenu } from '@/components/common/SortMenu'
 import { np, joinPath } from '@/utils/path'
 import { useLibraryView } from '@/hooks/useLibraryView'
 import { runWithConcurrency } from '@/utils/async'
+import { useFileSizeSort, useListFileSizes } from '@/hooks/useListFileSizes'
+import { sortFileNamesBySize } from '@/utils/fileSizes'
 
 export function LibraryPage() {
   const root = useLibraryStore(s => s.data.root)
@@ -77,6 +79,8 @@ function VideoLibrary() {
   const [libraryViewMode, setLibraryViewMode] = useLibraryView('video')
 
   const root = np(data.root)
+  const [sizeSort, setSizeSort] = useFileSizeSort(root ? 'video-home:' + root : '')
+  const { sizes: fileSizes, loading: sizeLoading } = useListFileSizes(root, videos, libraryViewMode === 'list' || sizeSort !== null)
 
   const activeScan = useRef<AbortController | null>(null)
   const [scanState, setScanState] = useState<'loading' | 'counting' | 'done' | 'error'>('loading')
@@ -320,8 +324,10 @@ function VideoLibrary() {
       )
     }
 
-    return list
-  }, [videos, deferredFilterQuery])
+    return sortFileNamesBySize(list, fileSizes, sizeSort)
+  }, [videos, deferredFilterQuery, fileSizes, sizeSort])
+
+  const rootVideoPaths = useMemo(() => new Set(videos.map(v => joinPath(root, v))), [videos, root])
 
   // 根目录视频右键菜单
   const handleRootVideoCtx = useCallback(async (
@@ -345,7 +351,7 @@ function VideoLibrary() {
       },
       {
         id: 'delete',
-        label: '❌ 删除文件',
+        label: '🗑 移入回收站',
       },
       { id: 'sep2', label: '', type: 'separator' },
       {
@@ -363,7 +369,7 @@ function VideoLibrary() {
     }
 
     if (result === 'delete') {
-      if (await window.api.deleteFile(vp)) {
+      if ((await recycleVideoPath(vp)) === 'moved') {
         doScan()
       }
     }
@@ -437,7 +443,7 @@ function VideoLibrary() {
       },
       {
         id: 'clear',
-        label: '🗑 清除观看记录',
+        label: '⏱ 清除观看记录',
       },
       {
         id: 'hide',
@@ -445,7 +451,7 @@ function VideoLibrary() {
       },
       {
         id: 'delete',
-        label: '❌ 删除文件夹（移入回收站）',
+        label: '🗑 移入回收站',
       },
       {
         id: 'sep2',
@@ -492,7 +498,7 @@ function VideoLibrary() {
         break
 
       case 'delete':
-        if (await window.api.deleteFile(fp)) {
+        if ((await recycleVideoPath(folderPath)) === 'moved') {
           doScan()
         }
         break
@@ -632,6 +638,9 @@ function VideoLibrary() {
           sortKey2={data.sortKey2 ?? null}
           sortDesc2={!!data.sortDesc2}
           options={SORT_OPTIONS}
+          fileSizeSort={sizeSort}
+          onFileSizeSortChange={videos.length ? setSizeSort : undefined}
+          fileSizeLoading={sizeLoading}
           onChange={patch => {
             const key = patch.sortKey ?? (data.sortKey || 'name')
             const desc = patch.sortDesc ?? data.sortDesc
@@ -667,6 +676,7 @@ function VideoLibrary() {
           rootPath={root}
           dirNames={sortedDirs}
           videoNames={sortedVideos}
+          fileSizes={fileSizes}
           data={mergedData}
           videoCounts={videoCounts}
           cleanDisplay={cleanDisplay}
@@ -737,9 +747,7 @@ function VideoLibrary() {
             onClick={() =>
               setSelectedPaths(
                 new Set(
-                  sortedDirs.map(d =>
-                    joinPath(root, d)
-                  )
+                  [...sortedDirs, ...sortedVideos].map(name => joinPath(root, name))
                 )
               )
             }
@@ -803,11 +811,14 @@ function VideoLibrary() {
             onClick={() =>
               showConfirm({
                 title: '批量清除',
-                message: `确定清除 ${selectedPaths.size} 个番剧的观看记录？`,
+                message: `确定清除 ${selectedPaths.size} 项的观看记录？`,
                 onConfirm: async () => {
                   await useLibraryStore
                     .getState()
-                    .batchClear(Array.from(selectedPaths))
+                    .batchClear(
+                      Array.from(selectedPaths).filter(p => !rootVideoPaths.has(p)),
+                      Array.from(selectedPaths).filter(p => rootVideoPaths.has(p)),
+                    )
 
                   setSelectMode(false)
                   setSelectedPaths(new Set())
@@ -820,30 +831,31 @@ function VideoLibrary() {
               backgroundColor: 'var(--kq-btn-toggle-a)',
             }}
           >
-            🗑 清记录
+            ⏱ 清记录
           </button>
 
           <button
             onClick={async () => {
               const paths = Array.from(selectedPaths)
-              let deleted = 0
+              const moved = new Set<string>()
 
               for (const p of paths) {
-                if (await window.api.deleteFile(p)) {
-                  deleted++
-                }
+                const result = await recycleVideoPath(p)
+                if (result === 'cancelled') break
+                if (result === 'moved') moved.add(p)
               }
 
-              if (deleted > 0) {
-                setSelectMode(false)
-                setSelectedPaths(new Set())
+              if (moved.size > 0) {
+                const remaining = new Set(paths.filter(p => !moved.has(p)))
+                setSelectedPaths(remaining)
+                setSelectMode(remaining.size > 0)
                 doScan()
               }
             }}
             className="px-2 py-1 text-xs rounded text-white"
             style={{ backgroundColor: '#aa3a3a' }}
           >
-            ❌ 删除
+            🗑 移入回收站
           </button>
         </div>
       )}

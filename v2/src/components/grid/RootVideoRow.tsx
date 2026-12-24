@@ -2,12 +2,14 @@
  * 根目录视频行（列表模式）。
  */
 import { useEffect, useState } from 'react'
+import { FileSizeCell } from './FileSizeColumn'
 
 interface RootVideoRowProps {
   fileName: string
   filePath: string
   isWatched: boolean
   durationSec?: number
+  sizeBytes?: number
   onOpen: () => void
   onContextMenu: (e: React.MouseEvent) => void
   even?: boolean
@@ -21,7 +23,7 @@ function formatDuration(sec?: number): string | null {
 }
 
 export function RootVideoRow({
-  fileName, filePath, isWatched, durationSec, onOpen, onContextMenu, even,
+  fileName, filePath, isWatched, durationSec, sizeBytes, onOpen, onContextMenu, even,
 }: RootVideoRowProps) {
   const dur = formatDuration(durationSec)
   const [thumbHash, setThumbHash] = useState<string | null>(null)
@@ -53,6 +55,7 @@ export function RootVideoRow({
         {fileName}
       </span>
       {dur && <span className="text-[10px] shrink-0" style={{ color: 'var(--kq-text-dim)' }}>{dur}</span>}
+      <FileSizeCell bytes={sizeBytes} />
     </div>
   )
 }

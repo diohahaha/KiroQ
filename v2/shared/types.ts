@@ -318,7 +318,7 @@ export interface ImageAppData {
 
   fileTags: Record<string, string[]>       // filePath -> 标签 id 列表（文件级，独立于文件夹级标签）
   fileWatched: Record<string, string[]>    // folderPath -> 已看文件路径列表（结构对齐视频库 watched）
-  lastOpened: Record<string, number>       // filePath -> 最近一次打开 epoch ms
+  lastOpened: Record<string, number>       // 文件打开或应用内进入子文件夹的路径 → epoch ms
 
   tagDefs: ImageTagDef[]
 
@@ -366,6 +366,7 @@ export const IPC = {
   DATA_BATCH_STATUS:      'data:batchStatus',
   DATA_SET_SORT:          'data:setSort',
   LIBRARY_SCAN:           'library:scan',
+  LIBRARY_GET_FILE_SIZES: 'library:getFileSizes',
   LIBRARY_GET_DURATION:   'library:getDuration',
   LIBRARY_GET_THUMBNAIL:  'library:getThumbnail',
   LIBRARY_COUNT_VIDEOS:   'library:countVideos',
@@ -404,6 +405,8 @@ export const IPC = {
   IMAGE_LIBRARY_SCAN:            'imageLibrary:scan',
   IMAGE_LIBRARY_GET_COVER:       'imageLibrary:getCover',
   IMAGE_LIBRARY_OPEN_FILE:       'imageLibrary:openFile',
+  IMAGE_LIBRARY_OPEN_FILE_TIMED: 'imageLibrary:openFileTimed',
+  IMAGE_LIBRARY_RECORD_FOLDER_VISIT: 'imageLibrary:recordFolderVisit',
   IMAGE_LIBRARY_OPEN_ERROR_LOG:  'imageLibrary:openErrorLog',
   SETTINGS_PICK_IMAGE_VIEWER:    'settings:pickImageViewer',
   SETTINGS_PICK_EBOOK_VIEWER:    'settings:pickEbookViewer',

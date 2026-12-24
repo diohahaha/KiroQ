@@ -29,6 +29,10 @@ interface Props<K extends string> {
   sortDesc2: boolean
   options: SortOption<K>[]
   onChange: (patch: SortPatch<K>) => void
+  fileSizeSort?: 'asc' | 'desc' | null
+  onFileSizeSortChange?: (sort: 'asc' | 'desc' | null) => void
+  fileSizeLoading?: boolean
+  allowSecondary?: boolean
 }
 
 type Align = 'left' | 'right'
@@ -46,7 +50,7 @@ const menuBg = { backgroundColor: 'var(--kq-bg-card)', borderColor: 'var(--kq-bo
 const textColor = { color: 'var(--kq-text-primary)' }
 const dimColor = { color: 'var(--kq-text-dim)' }
 
-export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDesc2, options, onChange }: Props<K>) {
+export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDesc2, options, onChange, fileSizeSort, onFileSizeSortChange, fileSizeLoading = false, allowSecondary = true }: Props<K>) {
   const [open, setOpen] = useState(false)
   const [subOpen, setSubOpen] = useState(false)
   const [align, setAlign] = useState<Align>('right')
@@ -170,6 +174,7 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
     // 时间/评分类默认「大的在前」：最近打开、最近添加、最高分
     if (DESC_FIRST_KEYS.has(key)) patch.sortDesc = true
     else patch.sortDesc = false
+    onFileSizeSortChange?.(null)
     onChange(patch)
     close()
   }
@@ -179,9 +184,12 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
     close()
   }
 
-  const currentLabel = options.find(o => o.key === sortKey)?.label || '排序'
+  const sizeActive = !!onFileSizeSortChange && !!fileSizeSort
+  const currentDesc = sizeActive ? fileSizeSort === 'desc' : sortDesc
+  const sizePending = sizeActive && fileSizeLoading
+  const currentLabel = sizeActive ? '文件大小' : options.find(o => o.key === sortKey)?.label || '排序'
   const secondLabel = sortKey2 ? options.find(o => o.key === sortKey2)?.label : ''
-  const title = `排序设置（当前：${currentLabel} ${sortDesc ? '降序' : '升序'}${secondLabel ? `，次要：${secondLabel} ${sortDesc2 ? '降序' : '升序'}` : ''}）`
+  const title = `排序设置（当前：${currentLabel} ${currentDesc ? '降序' : '升序'}${secondLabel ? `，次要：${secondLabel} ${sortDesc2 ? '降序' : '升序'}` : ''}）`
 
   const secondaryItems = (
     <>
@@ -253,12 +261,14 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
         onClick={() => (open ? close() : openMenu())}
         className="px-1.5 py-0.5 text-xs rounded border flex items-center gap-1 transition-opacity hover:opacity-80"
         style={{ borderColor: 'var(--kq-border)', color: 'var(--kq-text-primary)' }}
-        title={title}
+        title={title + (sizeActive ? '；文件夹沿用原排序' : '') + (sizePending ? '；正在读取文件大小' : '')}
+        aria-busy={sizePending || undefined}
       >
         <ArrowUpDown size={13} />
         <span style={dimColor}>排序</span>
         <span className="max-w-[92px] truncate">{currentLabel.replace(/^按/, '')}</span>
-        <span style={dimColor}>{sortDesc ? '↓' : '↑'}</span>
+        <span style={dimColor}>{currentDesc ? '↓' : '↑'}</span>
+        {sizePending && <span aria-hidden="true" style={dimColor}>…</span>}
         {sortKey2 && <span style={dimColor}>·2</span>}
       </button>
 
@@ -295,7 +305,7 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
           ) : (
             <>
               {options.map(option => {
-                const active = option.key === sortKey
+                const active = !sizeActive && option.key === sortKey
                 return (
                   <button
                     key={option.key}
@@ -316,12 +326,31 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
                 )
               })}
 
+              {onFileSizeSortChange && (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={sizeActive}
+                  onClick={() => { onFileSizeSortChange(fileSizeSort || 'asc'); close() }}
+                  onMouseEnter={() => hideSub()}
+                  className="w-full flex items-center gap-2 px-3 py-[7px] text-xs text-left hover:opacity-80"
+                  style={{ ...textColor, backgroundColor: sizeActive ? 'var(--kq-row-hover)' : 'transparent' }}
+                >
+                  <span className="w-4 shrink-0 flex justify-center">{sizeActive && <Check size={13} />}</span>
+                  <span className="flex-1 truncate">文件大小</span>
+                </button>
+              )}
+
               <div className="my-1 border-t" style={{ borderColor: 'var(--kq-border)' }} />
 
               <button
                 role="menuitemcheckbox"
-                aria-checked={sortDesc}
-                onClick={() => { onChange({ sortDesc: !sortDesc }); close() }}
+                aria-checked={currentDesc}
+                onClick={() => {
+                  if (sizeActive) onFileSizeSortChange?.(currentDesc ? 'asc' : 'desc')
+                  else onChange({ sortDesc: !sortDesc })
+                  close()
+                }}
                 onMouseEnter={() => hideSub()}
                 className="w-full flex items-center gap-2 px-3 py-[7px] text-xs text-left"
                 style={textColor}
@@ -329,11 +358,12 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
                 onMouseOut={e => { e.currentTarget.style.backgroundColor = 'transparent' }}
               >
                 <span className="w-4 shrink-0 flex justify-center">
-                  {sortDesc ? <Check size={13} /> : <ArrowDown size={12} style={dimColor} />}
+                  {currentDesc ? <Check size={13} /> : <ArrowDown size={12} style={dimColor} />}
                 </span>
                 <span className="flex-1">降序</span>
               </button>
 
+              {allowSecondary && <>
               <div className="my-1 border-t" style={{ borderColor: 'var(--kq-border)' }} />
 
               <div
@@ -373,6 +403,7 @@ export function SortMenu<K extends string>({ sortKey, sortDesc, sortKey2, sortDe
                   </div>
                 )}
               </div>
+              </>}
             </>
           )}
         </div>

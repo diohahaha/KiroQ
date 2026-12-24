@@ -12,7 +12,7 @@ import {
   toggleImagePin, toggleImageHide,
   batchToggleImagePin, batchToggleImageHide, purgeImageReferences, imageStorageStatus,
   setFolderTags, setFileTags,
-  toggleFolderWatched, toggleFileWatched,
+  toggleFolderWatched, toggleFileWatched, recordOpened,
   saveTagDefs, saveImageFilter, setImageSort,
 } from '../services/imageStore'
 import { scanImageFolderAsync, scanImageLibraryRoot, scanImageFolder, findRepresentativeFiles, getFolderStats } from '../services/imageScanner'
@@ -20,7 +20,7 @@ import { generateImageCover, clearFailedCache, MAX_ARCHIVE_SIZE } from '../servi
 import { generateThumbnail, thumbnailExists, thumbnailPath } from '../services/thumbnail'
 import { generatePdfCover } from '../services/pdfCover'
 import { coverQueue, pdfQueue } from '../services/taskQueue'
-import { openImageResource } from '../services/imageOpener'
+import { openImageResource, openImageResourceWithTime } from '../services/imageOpener'
 import { getLogFilePath, clearCoverErrorLog } from '../services/coverErrorLog'
 import * as path from 'path'
 import type { ImageResourceKind } from '../../shared/types'
@@ -102,7 +102,7 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
   })
 
   // Never fall back to permanent deletion, including folders and drives without a Recycle Bin.
-  ipcMain.handle(IPC.IMAGE_DATA_BATCH_DELETE, async (_e, paths: string[]) => {
+  ipcMain.handle(IPC.IMAGE_DATA_BATCH_DELETE, async (event, paths: string[], confirmed?: unknown) => {
     const root = getImageData().root
     if (!Array.isArray(paths) || !root || !path.isAbsolute(root) || paths.length === 0 || imageStorageStatus() === 'blocked') return []
     const underRoot = (base: string, candidate: string, allowRoot = false) => {
@@ -113,26 +113,32 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
     if (!targets.length) return []
     const realRoot = await fs.promises.realpath(root).catch(() => null)
     if (!realRoot) return []
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: '移入回收站',
-      message: '确定将选中的 ' + targets.length + ' 项移入回收站？',
-      detail: '文件和文件夹都会移入系统回收站，不能移入的项目会保留原处。',
-      buttons: ['取消', '移入回收站'], defaultId: 0, cancelId: 0,
-    })
-    if (response !== 1 || getImageData().root !== root || imageStorageStatus() === 'blocked') return []
+    const inAppConfirmed = confirmed === true && event?.sender === mainWindow.webContents &&
+      event?.senderFrame === mainWindow.webContents?.mainFrame && !!event?.senderFrame
+    if (!inAppConfirmed) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: '移入回收站',
+        message: targets.length === 1 ? path.basename(targets[0]) : '已选 ' + targets.length + ' 项',
+        detail: '不能移入的项目会保留原处。',
+        buttons: ['取消', '移入回收站'], defaultId: 0, cancelId: 0,
+      })
+      if (response !== 1) return []
+    }
+    if (getImageData().root !== root || imageStorageStatus() === 'blocked') return []
 
     const results: string[] = []
     for (const p of targets) {
       try {
         const absolute = path.resolve(p)
         const realParent = await fs.promises.realpath(path.dirname(absolute))
+        if (getImageData().root !== root || imageStorageStatus() === 'blocked') break
         if (!underRoot(realRoot, realParent, true)) continue
         await shell.trashItem(absolute)
         results.push(p)
       } catch (e) { console.warn('[imageLibrary] trash failed:', p, e) }
     }
-    if (results.length) purgeImageReferences(results)
+    if (results.length && getImageData().root === root) purgeImageReferences(results)
     if (results.length !== targets.length) {
       void dialog.showMessageBox(mainWindow, { type: 'info', title: '部分项目未移入回收站',
         message: (targets.length - results.length) + ' 项未能移入回收站。KiroQ 没有永久删除这些项目。' }).catch(() => {})
@@ -167,8 +173,25 @@ export function registerImageLibraryIpc(mainWindow: BrowserWindow): void {
   })
 
   // 打开文件：viewerPath 由前端传入(渲染进程读 useSettingsStore)，为空则系统默认，同时记录最近打开时间
-  ipcMain.handle(IPC.IMAGE_LIBRARY_OPEN_FILE, async (_e, filePath: string, viewerPath: string | null) => {
-    return openImageResource(filePath, viewerPath)
+  ipcMain.handle(IPC.IMAGE_LIBRARY_OPEN_FILE, async (_e, filePath: string, viewerPath: string | null) =>
+    openImageResource(filePath, viewerPath))
+
+  ipcMain.handle(IPC.IMAGE_LIBRARY_OPEN_FILE_TIMED, async (_e, filePath: string, viewerPath: string | null) =>
+    openImageResourceWithTime(filePath, viewerPath))
+
+  // Internal navigation only: no external shell action and no record for an invalid target.
+  ipcMain.handle(IPC.IMAGE_LIBRARY_RECORD_FOLDER_VISIT, async (_e, parent: string, target: string) => {
+    const root = getImageData().root
+    if (!root || typeof parent !== 'string' || typeof target !== 'string' ||
+        !path.isAbsolute(root) || !path.isAbsolute(parent) || !path.isAbsolute(target)) return null
+    const child = path.relative(parent,target)
+    const scope = path.relative(root,target)
+    if (!child || child === '..' || child.includes(path.sep) || path.isAbsolute(child) ||
+        !scope || scope === '..' || scope.startsWith('..'+path.sep) || path.isAbsolute(scope)) return null
+    try {
+      if (!(await fs.promises.lstat(target)).isDirectory() || getImageData().root !== root) return null
+      return recordOpened(target)
+    } catch { return null }
   })
 
   // 打开封面失败日志所在文件夹（日志文件本身可能还不存在，没失败过就没有这个文件，

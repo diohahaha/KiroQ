@@ -109,10 +109,14 @@ export function toggleFileWatched(filePath: string, folderPath: string): boolean
   return result
 }
 
-export function recordOpened(filePath: string): void {
+let lastOpenStamp = 0
+export function recordOpened(openedPath: string): number {
   const d = load()
-  d.lastOpened[filePath] = Date.now()
+  // File opens and in-app folder visits share one chronological index.
+  lastOpenStamp = Math.max(Date.now(), lastOpenStamp + 1)
+  d.lastOpened[openedPath] = lastOpenStamp
   persist()
+  return lastOpenStamp
 }
 
 export function saveTagDefs(defs: ImageTagDef[]): void {

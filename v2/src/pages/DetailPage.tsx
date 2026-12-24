@@ -1,18 +1,23 @@
 import { compareNames } from '@shared/sort'
+import type { ScanResult } from '@shared/types'
 /**
  * 详情页 — 已核对旧版 ui/detail.py + ui/video_list.py
  */
-import { useState, useCallback, useEffect, useMemo } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { List, Grid3X3, Play, ExternalLink } from 'lucide-react'
 import { AnimeCard } from '@/components/grid/AnimeCard'
 import { useLibraryStore } from '@/state/libraryStore'
 import { useNavigationStore } from '@/state/navigationStore'
-import { useUiStore } from '@/state/uiStore'
+import { recycleVideoPath, useUiStore } from '@/state/uiStore'
 import { useSettingsStore } from '@/state/settingsStore'
 import { useContextMenu } from '@/hooks/useContextMenu'
 import { useVideoThumbnail } from '@/hooks/useVideoThumbnail'
 import { np, joinPath } from '@/utils/path'
 import { cleanSearchKeyword, cleanDisplayName } from '@/utils/cleanName'
+import { useFileSizeSort, useListFileSizes } from '@/hooks/useListFileSizes'
+import { sortFileNamesBySize } from '@/utils/fileSizes'
+import { FileSizeCell, FileSizeHeader } from '@/components/grid/FileSizeColumn'
+import { SortMenu } from '@/components/common/SortMenu'
 
 interface Props { folderPath: string }
 
@@ -48,7 +53,6 @@ export function DetailPage({ folderPath }: Props) {
   const refresh = useLibraryStore(s => s.refresh)
   const updateMeta = useLibraryStore(s => s.updateMeta)
   const markWatched = useLibraryStore(s => s.markWatched)
-  const clearWatched = useLibraryStore(s => s.clearWatched)
   const push = useNavigationStore(s => s.push)
   const openModal = useUiStore(s => s.openModal)
   const setEditFolderPath = useUiStore(s => s.setEditFolderPath)
@@ -63,7 +67,11 @@ export function DetailPage({ folderPath }: Props) {
 
   const [subdirs, setSubdirs] = useState<string[]>([])
   const [videos, setVideos] = useState<string[]>([])
+  const [scanStatus, setScanStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const scanGeneration = useRef(0)
   const [viewMode, setViewMode] = useState<'list'|'grid'>(meta?.videoViewMode || 'list')
+  const [sizeSort, setSizeSort] = useFileSizeSort(fp ? 'video-detail:' + fp : '')
+  const { sizes: fileSizes, loading: sizeLoading } = useListFileSizes(fp, videos, viewMode === 'list' || sizeSort !== null)
   const [sortDesc, setSortDesc] = useState(
     () => localStorage.getItem(`kq-video-detail-sort:${folderPath}`) === 'desc'
   )
@@ -77,13 +85,29 @@ export function DetailPage({ folderPath }: Props) {
 
   const doScan = useCallback(async () => {
     if (!fp) return
-    try {
-      const r = await window.api.scanFolder(fp)
-      if (r) { setSubdirs(r.subdirs || []); setVideos(r.videos || []) }
-    } catch { /* skip */ }
+    const generation = ++scanGeneration.current
+    setScanStatus('loading')
+    const result: ScanResult | null = await window.api.scanFolder(fp).catch(() => null)
+    if (generation !== scanGeneration.current) return
+    if (!result || result.readFailed) {
+      setSubdirs([])
+      setVideos([])
+      setSel(new Set())
+      setSelectMode(false)
+      setScanStatus('failed')
+      return
+    }
+    setSubdirs(result.subdirs || [])
+    setVideos(result.videos || [])
+    const existing = new Set((result.videos || []).map(name => joinPath(fp, name)))
+    setSel(previous => new Set([...previous].filter(p => existing.has(p))))
+    setScanStatus('ready')
   }, [fp])
 
-  useEffect(() => { doScan() }, [doScan])
+  useEffect(() => {
+    void doScan()
+    return () => { ++scanGeneration.current }
+  }, [doScan])
 
   // fp 变化时重置状态
   const [prevFp, setPrevFp] = useState(fp)
@@ -94,6 +118,7 @@ export function DetailPage({ folderPath }: Props) {
     setViewMode(meta?.videoViewMode || 'list')
     setSubdirs([])
     setVideos([])
+    setScanStatus('loading')
   }
 
   // 自动抓取 Bangumi 信息
@@ -166,14 +191,30 @@ export function DetailPage({ folderPath }: Props) {
     return unsub
   }, [refresh])
 
+  // 用目录扫描结果统计，不因搜索筛选而波动，也不改写历史。
+  const existingWatched = useMemo(() => {
+    const watched = new Set(watchedList.map(np))
+    return videos.map(name => joinPath(fp, name)).filter(p => watched.has(p))
+  }, [fp, videos, watchedList])
+
+  const unmarkEpisodes = useCallback(async (targets: Iterable<string>) => {
+    const selected = Array.from(new Set(Array.from(targets, np)))
+    if (selected.length) await window.api.unmarkWatchedFiles(fp, selected)
+  }, [fp])
+
+  const playEpisode = useCallback(async (videoPath: string) => {
+    const opened = await window.api.launchPlayer(videoPath, fp).catch(() => false)
+    if (opened) await refresh()
+  }, [fp, refresh])
+
   // 已看条目的媒体长度，不是实际播放累计
   const totalSec = useMemo(() => {
     let s = 0
-    for (const vp of watchedList) {
+    for (const vp of existingWatched) {
       s += durations[vp] || data?.videoDurations?.[vp] || 0
     }
     return s
-  }, [watchedList, durations, data?.videoDurations])
+  }, [existingWatched, durations, data?.videoDurations])
 
   const sortedVideos = useMemo(() => {
     let list = [...videos]
@@ -185,6 +226,11 @@ export function DetailPage({ folderPath }: Props) {
   }, [videos, sortDesc, filterQuery])
 
   // 子文件夹过滤
+  const orderedVideos = useMemo(
+    () => sortFileNamesBySize(sortedVideos, fileSizes, sizeSort),
+    [sortedVideos, fileSizes, sizeSort],
+  )
+
   const filteredSubdirs = useMemo(() => {
     if (!filterQuery) return subdirs
     const q = filterQuery.toLowerCase()
@@ -207,24 +253,23 @@ export function DetailPage({ folderPath }: Props) {
       { id: 'toggle', label: isW ? '✗ 标记未看' : '✓ 标记已看' },
       { id: 'sep1', label: '', type: 'separator' },
       { id: 'open-folder', label: '📂 打开文件位置' },
-      { id: 'delete', label: '❌ 删除文件' },
+      { id: 'delete', label: '🗑 移入回收站' },
       { id: 'sep2', label: '', type: 'separator' },
       { id: 'selMode', label: '☑ 多选' },
     ])
-    if (r === 'play') { window.api.launchPlayer(vp, fp); await markWatched(vp, fp) }
+    if (r === 'play') { await playEpisode(vp) }
     if (r === 'open-folder') window.api.openFolder(vp)
-    if (r === 'delete') { if (await window.api.deleteFile(vp)) doScan() }
+    if (r === 'delete') { if ((await recycleVideoPath(vp)) === 'moved') doScan() }
     if (r === 'toggle') {
       if (isW) {
-        const newList = watchedList.filter(p => p !== vp)
-        await (window.api as any).setWatched?.(fp, newList) || clearWatched(fp)
+        await unmarkEpisodes([vp])
       } else {
         await markWatched(vp, fp)
       }
       refresh()
     }
     if (r === 'selMode') setSelectMode(true)
-  }, [selectMode, show, watchedList, fp, markWatched, clearWatched, refresh, doScan])
+  }, [selectMode, show, watchedList, fp, markWatched, unmarkEpisodes, playEpisode, refresh, doScan])
 
   // 文件夹右键
   const folderCtx = useCallback(async (e: React.MouseEvent, fPath: string, fName: string) => {
@@ -274,7 +319,7 @@ export function DetailPage({ folderPath }: Props) {
             )}
 
             <div className="text-xs" style={{ color: 'var(--kq-text-muted)' }}>
-              {videos.length > 0 && `📺 ${watchedList.length}/${videos.length} 集已看`}
+              {videos.length > 0 && `📺 ${existingWatched.length}/${videos.length} 集已看`}
               {subdirs.length > 0 && `  ·  📂 ${subdirs.length} 个子文件夹`}
               {totalSec > 0 && `  ·  已看条目片长共 ${Math.floor(totalSec / 60)} 分钟`}
             </div>
@@ -295,7 +340,7 @@ export function DetailPage({ folderPath }: Props) {
                 </span>
               )}
               {firstUnwatched && (
-                <button onClick={() => { const vp = joinPath(fp, firstUnwatched); window.api.launchPlayer(vp, fp); markWatched(vp, fp) }}
+                <button onClick={() => { const vp = joinPath(fp, firstUnwatched); void playEpisode(vp) }}
                   className="flex items-center gap-2 px-4 py-1.5 rounded-md text-white text-sm font-medium hover:opacity-90 max-w-full"
                   style={{ backgroundColor: 'var(--kq-btn)' }}>
                   <Play size={14} fill="white" className="shrink-0" />
@@ -320,12 +365,13 @@ export function DetailPage({ folderPath }: Props) {
             <div className="flex items-center gap-2 mb-2">
               <span className="text-sm font-bold" style={{ color: 'var(--kq-text-dim)' }}>📺 视频文件</span>
               <div className="flex-1" />
-              <select value={sortDesc ? 'desc' : 'asc'} onChange={e => setSortDesc(e.target.value === 'desc')}
-                className="px-1.5 py-0.5 text-xs rounded border cursor-pointer"
-                style={{ backgroundColor: 'var(--kq-bg-card)', borderColor: 'var(--kq-border)', color: 'var(--kq-text-primary)' }}>
-                <option value="asc">文件名升序</option>
-                <option value="desc">文件名降序</option>
-              </select>
+              <SortMenu sortKey="name" sortDesc={sortDesc} sortKey2={null} sortDesc2={false}
+                options={[{ key: 'name', label: '文件名称' }]} allowSecondary={false}
+                fileSizeSort={sizeSort}
+                onFileSizeSortChange={setSizeSort}
+                fileSizeLoading={sizeLoading}
+                onChange={patch => { if (patch.sortDesc != null) setSortDesc(patch.sortDesc) }}
+              />
               <button onClick={() => { setViewMode(viewMode === 'list' ? 'grid' : 'list'); updateMeta(fp, { videoViewMode: viewMode === 'list' ? 'grid' : 'list' }) }}
                 className="p-1 rounded" style={{ color: 'var(--kq-text-primary)' }}>
                 {viewMode === 'list' ? <Grid3X3 size={16} /> : <List size={16} />}
@@ -334,7 +380,8 @@ export function DetailPage({ folderPath }: Props) {
 
             {viewMode === 'list' ? (
               <div className="space-y-px border rounded overflow-hidden" style={{ borderColor: 'var(--kq-border)' }}>
-                {sortedVideos.map((v, i) => {
+                <FileSizeHeader />
+                {orderedVideos.map((v, i) => {
                   const vp = joinPath(fp, v)
                   const isW = watchedList.includes(vp)
                   const dur = durations[vp] || data?.videoDurations?.[vp]
@@ -350,7 +397,7 @@ export function DetailPage({ folderPath }: Props) {
                       onClick={() => {
                         if (selectMode) { setSel(prev => { const n = new Set(prev); n.has(vp) ? n.delete(vp) : n.add(vp); return n }); return }
                       }}
-                      onDoubleClick={() => { if (!selectMode) { window.api.launchPlayer(vp, fp); markWatched(vp, fp) } }}
+                      onDoubleClick={() => { if (!selectMode) { void playEpisode(vp) } }}
                       onContextMenu={e => videoCtx(e, vp)}>
                       <span className="w-[18px] h-[18px] rounded flex items-center justify-center text-[10px] font-bold shrink-0"
                         style={selectMode ? {
@@ -366,13 +413,14 @@ export function DetailPage({ folderPath }: Props) {
                       <span className="flex-1 truncate">{v}</span>
                       {dur !== undefined && dur > 0 && <span className="text-[10px] shrink-0 opacity-70" style={{ color: isSel ? 'rgba(255,255,255,0.8)' : 'var(--kq-text-dim)' }}>{fmtDur(dur)}</span>}
                       {isW && <span className="text-[10px] shrink-0 opacity-80" style={{ color: isSel ? 'rgba(255,255,255,0.9)' : 'var(--kq-watched-fg)' }}>✓ 已看</span>}
+                      <FileSizeCell bytes={fileSizes[v]} selected={isSel} />
                     </div>
                   )
                 })}
               </div>
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
-                {sortedVideos.map(v => {
+                {orderedVideos.map(v => {
                   const vp = joinPath(fp, v); const isW = watchedList.includes(vp)
                   const dur = durations[vp] || data?.videoDurations?.[vp]
                   return (
@@ -381,7 +429,7 @@ export function DetailPage({ folderPath }: Props) {
                       onMouseEnter={e => { if (!sel.has(vp)) e.currentTarget.style.borderColor = 'var(--kq-border-hover)' }}
                       onMouseLeave={e => { if (!sel.has(vp)) e.currentTarget.style.borderColor = 'var(--kq-border)' }}
                       onClick={() => { if (selectMode) setSel(prev => { const n = new Set(prev); n.has(vp) ? n.delete(vp) : n.add(vp); return n }) }}
-                      onDoubleClick={() => { if (!selectMode) { window.api.launchPlayer(vp, fp); markWatched(vp, fp) } }}
+                      onDoubleClick={() => { if (!selectMode) { void playEpisode(vp) } }}
                       onContextMenu={e => videoCtx(e, vp)}>
                       {selectMode && (
                         <div className="absolute top-1 left-1 w-[22px] h-[22px] rounded flex items-center justify-center text-xs font-bold z-10"
@@ -434,7 +482,15 @@ export function DetailPage({ folderPath }: Props) {
           </>
         )}
 
-        {filteredSubdirs.length === 0 && sortedVideos.length === 0 && (
+        {scanStatus === 'loading' && videos.length === 0 && subdirs.length === 0 && (
+          <p role="status" className="text-center py-10 text-sm" style={{ color: 'var(--kq-empty-text)' }}>正在读取文件夹…</p>
+        )}
+        {scanStatus === 'failed' && (
+          <div role="status" className="text-center py-10 text-sm" style={{ color: 'var(--kq-empty-text)' }}>
+            文件夹读取失败。<button type="button" className="ml-2 underline" onClick={() => void doScan()}>重试</button>
+          </div>
+        )}
+        {scanStatus === 'ready' && filteredSubdirs.length === 0 && sortedVideos.length === 0 && (
           <div className="text-center py-10 text-sm" style={{ color: 'var(--kq-empty-text)' }}>
             {filterQuery ? '没有搜索到符合条件的内容' : '这个文件夹是空的'}
           </div>
@@ -455,7 +511,7 @@ export function DetailPage({ folderPath }: Props) {
             setSelectMode(false); setSel(new Set()); refresh()
           }} className="px-2 py-1 text-xs rounded text-white" style={{ backgroundColor: 'var(--kq-btn-toggle-a)' }}>✓ 标记已看</button>
           <button onClick={async () => {
-            for (const vp of sel) await clearWatched(fp)
+            await unmarkEpisodes(sel)
             setSelectMode(false); setSel(new Set()); refresh()
           }} className="px-2 py-1 text-xs rounded text-white" style={{ backgroundColor: 'var(--kq-btn-toggle-a)' }}>✗ 标记未看</button>
           <button onClick={() => { setSelectMode(false); setSel(new Set()) }}

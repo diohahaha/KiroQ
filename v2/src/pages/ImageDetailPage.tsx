@@ -14,7 +14,7 @@ import { useNavigationStore } from '@/state/navigationStore'
 import { useUiStore } from '@/state/uiStore'
 import { useContextMenu } from '@/hooks/useContextMenu'
 import { joinPath } from '@/utils/path'
-import { latestByChildFolder } from '@/utils/folderReadingHistory'
+import { indexDetailReading, latestDetailReadingMarker } from '@/utils/folderReadingHistory'
 import { buildTagSubmenu, resolveTagToggle } from '@/utils/imageContextMenu'
 import { ImageFolderCard } from '@/components/grid/ImageFolderCard'
 import { ImageFolderRow } from '@/components/grid/ImageFolderRow'
@@ -22,6 +22,9 @@ import { ImageFileCard } from '@/components/grid/ImageFileCard'
 import { ImageFileRow } from '@/components/grid/ImageFileRow'
 import { VirtualGrid } from '@/components/grid/VirtualGrid'
 import { VirtualList } from '@/components/grid/VirtualList'
+import { FileSizeHeader } from '@/components/grid/FileSizeColumn'
+import { useFileSizeSort, useListFileSizes } from '@/hooks/useListFileSizes'
+import { sortFileNamesBySize } from '@/utils/fileSizes'
 import { FilterPopover } from '@/components/common/FilterPopover'
 import { SortMenu } from '@/components/common/SortMenu'
 import { ZoomSlider } from '@/components/common/ZoomSlider'
@@ -94,6 +97,7 @@ export function ImageDetailPage({
     updateMeta,
     toggleFileWatched,
     openFile,
+    recordFolderVisit,
     batchDelete,
     togglePin,
     toggleHide,
@@ -104,6 +108,10 @@ export function ImageDetailPage({
   } = useImageLibraryStore()
 
   const push = useNavigationStore(s => s.push)
+  const enterSubfolder = useCallback((target: string, name: string) => {
+    void recordFolderVisit(folderPath, target).catch(err => console.warn('[ImageDetailPage] folder history not saved', err))
+    push({ path: target, name })
+  }, [folderPath, push, recordFolderVisit])
 
   const rawSearchQuery = useUiStore(s => s.filterQuery)
   const deferredRawSearch = useDeferredValue(rawSearchQuery)
@@ -382,10 +390,12 @@ export function ImageDetailPage({
   ])
 
   // 同一份记录用于排序与卡片，不读取/修改漫画文件。
-  const subdirLastOpened = useMemo(
-    () => latestByChildFolder(folderPath, subdirs, data.lastOpened || {}),
-    [data.lastOpened, subdirs, folderPath]
+  const readingIndex = useMemo(
+    () => indexDetailReading(folderPath, subdirs, files, data.lastOpened || {}),
+    [data.lastOpened, subdirs, files, folderPath]
   )
+  const subdirLastOpened = readingIndex.folders
+  const lastOpenedMarker = useMemo(() => latestDetailReadingMarker(readingIndex), [readingIndex])
 
   // 子文件夹也参与排序（类型对文件夹无意义，会退化为名称排序）
   const sortedSubdirs = useMemo(() => {
@@ -703,7 +713,7 @@ export function ImageDetailPage({
       },
       {
         id: 'delete',
-        label: '❌ 删除',
+        label: '🗑 移入回收站',
       },
     ])
 
@@ -726,8 +736,7 @@ export function ImageDetailPage({
 
       bumpCoverVersion(subPath)
     } else if (result === 'delete') {
-      await batchDelete([subPath])
-      refresh()
+      if ((await batchDelete([subPath]))?.length) await refresh()
     } else {
       const next =
         resolveTagToggle(
@@ -796,7 +805,7 @@ export function ImageDetailPage({
       },
       {
         id: 'delete',
-        label: '❌ 删除',
+        label: '🗑 移入回收站',
       },
     ])
 
@@ -824,8 +833,7 @@ export function ImageDetailPage({
 
       bumpCoverVersion(filePath)
     } else if (result === 'delete') {
-      await batchDelete([filePath])
-      refresh()
+      if ((await batchDelete([filePath]))?.length) await refresh()
     } else {
       const next =
         resolveTagToggle(
@@ -847,12 +855,13 @@ export function ImageDetailPage({
       return
     }
 
-    await batchDelete(
-      Array.from(selected)
-    )
+    const paths = Array.from(selected)
+    const deleted = await batchDelete(paths)
+    if (!deleted?.length) return
 
-    setSelected(new Set())
-    setSelectMode(false)
+    const remaining = new Set(paths.filter(p => !deleted.includes(p)))
+    setSelected(remaining)
+    setSelectMode(remaining.size > 0)
 
     await refresh()
   }
@@ -889,6 +898,13 @@ export function ImageDetailPage({
         name: string
       }
 
+  const [sizeSort, setSizeSort] = useFileSizeSort(folderPath ? 'image-detail:' + folderPath : '')
+  const { sizes: fileSizes, loading: sizeLoading } = useListFileSizes(folderPath, files, viewMode === 'list' || sizeSort !== null)
+  const orderedFiles = useMemo(
+    () => sortFileNamesBySize(visibleFiles, fileSizes, sizeSort),
+    [visibleFiles, fileSizes, sizeSort],
+  )
+
   const combinedItems: DetailGridItem[] =
     useMemo(
       () => [
@@ -897,14 +913,14 @@ export function ImageDetailPage({
           name,
         })),
 
-        ...visibleFiles.map(name => ({
+        ...orderedFiles.map(name => ({
           kind: 'file' as const,
           name,
         })),
       ],
       [
         sortedSubdirs,
-        visibleFiles,
+        orderedFiles,
       ]
     )
 
@@ -1020,7 +1036,7 @@ export function ImageDetailPage({
 
           return (
             <ImageFolderCard
-              lastOpenedEntry={subdirLastOpened.get(item.name)}
+              lastOpenedEntry={lastOpenedMarker?.kind === 'folder' && lastOpenedMarker.name === item.name ? lastOpenedMarker.entry : undefined}
               key={`${sub}:v${
                 coverVersion[sub] || 0
               }`}
@@ -1040,15 +1056,7 @@ export function ImageDetailPage({
               )}
               tagDefs={data.tagDefs}
               showOriginalName={false}
-              onEnter={() =>
-                push?.({
-                  path: sub,
-                  name:
-                    data.folderMeta[sub]
-                      ?.name ||
-                    item.name,
-                })
-              }
+              onEnter={() => enterSubfolder(sub, data.folderMeta[sub]?.name || item.name)}
               onContextMenu={e =>
                 handleSubfolderContextMenu(
                   e,
@@ -1086,6 +1094,7 @@ export function ImageDetailPage({
 
         return (
           <ImageFileCard
+            lastOpenedEntry={lastOpenedMarker?.kind === 'file' && lastOpenedMarker.name === f ? lastOpenedMarker.entry : undefined}
             key={`${filePath}:v${
               coverVersion[filePath] || 0
             }`}
@@ -1138,8 +1147,8 @@ export function ImageDetailPage({
         cardSize,
         coverVersion,
         watchedSet,
-        subdirLastOpened,
-        push,
+        lastOpenedMarker,
+        enterSubfolder,
         markCoverResolved,
         markCoverSeen,
       ]
@@ -1161,7 +1170,7 @@ export function ImageDetailPage({
           return (
             <ImageFolderRow
               compact
-              lastOpenedEntry={subdirLastOpened.get(item.name)}
+              lastOpenedEntry={lastOpenedMarker?.kind === 'folder' && lastOpenedMarker.name === item.name ? lastOpenedMarker.entry : undefined}
               key={`${sub}:v${
                 coverVersion[sub] || 0
               }`}
@@ -1178,15 +1187,7 @@ export function ImageDetailPage({
               )}
               tagDefs={data.tagDefs}
               showOriginalName={false}
-              onEnter={() =>
-                push?.({
-                  path: sub,
-                  name:
-                    data.folderMeta[sub]
-                      ?.name ||
-                    item.name,
-                })
-              }
+              onEnter={() => enterSubfolder(sub, data.folderMeta[sub]?.name || item.name)}
               onContextMenu={e =>
                 handleSubfolderContextMenu(
                   e,
@@ -1223,6 +1224,7 @@ export function ImageDetailPage({
 
         return (
           <ImageFileRow
+            sizeBytes={fileSizes[f]}
             key={`${filePath}:v${
               coverVersion[filePath] || 0
             }`}
@@ -1237,9 +1239,7 @@ export function ImageDetailPage({
               []
             }
             tagDefs={data.tagDefs}
-            lastOpened={
-              data.lastOpened[filePath]
-            }
+            lastOpenedEntry={lastOpenedMarker?.kind === 'file' && lastOpenedMarker.name === f ? lastOpenedMarker.entry : undefined}
             onOpen={() =>
               openFile(filePath)
             }
@@ -1277,10 +1277,11 @@ export function ImageDetailPage({
         selected,
         coverVersion,
         watchedSet,
-        subdirLastOpened,
-        push,
+        lastOpenedMarker,
+        enterSubfolder,
         markCoverResolved,
         markCoverSeen,
+        fileSizes,
       ]
     )
 
@@ -1345,6 +1346,9 @@ export function ImageDetailPage({
           sortKey2={detailSort.sortKey2}
           sortDesc2={detailSort.sortDesc2}
           options={DETAIL_SORT_OPTIONS}
+          fileSizeSort={sizeSort}
+          onFileSizeSortChange={files.length ? setSizeSort : undefined}
+          fileSizeLoading={sizeLoading}
           onChange={patch => setDetailSort(prev => ({
             sortKey: patch.sortKey ?? prev.sortKey,
             sortDesc: patch.sortDesc ?? prev.sortDesc,
@@ -1636,7 +1640,7 @@ export function ImageDetailPage({
                   handleBatchDelete
                 }
               >
-                删除
+                🗑 移入回收站
               </button>
             </div>
           )}
@@ -1737,6 +1741,7 @@ export function ImageDetailPage({
           />
         ) : (
           <VirtualList
+            header={<FileSizeHeader />}
             items={combinedItems}
             itemKey={
               combinedItemKey

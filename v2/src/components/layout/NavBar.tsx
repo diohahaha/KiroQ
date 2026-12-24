@@ -21,16 +21,11 @@ export function NavBar({ onPreview, onPickRoot, onOpenSettings, libraryMode, onS
   const goHome = useNavigationStore(s => s.goHome)
   const goTo = useNavigationStore(s => s.goTo)
   const rawSearchQuery = useUiStore(s => s.searchQuery)
-  const setSearchQuery = useUiStore(s => s.setSearchQuery)
-  const setFilterQuery = useUiStore(s => s.setFilterQuery)
+  const setSearchQuery = (query: string) => useUiStore.setState({ searchQuery: query, filterQuery: query })
   const inputRef = useRef<HTMLInputElement>(null)
 
   // 安全兜底确保 searchQuery 永远是字符串，防止传参错误导致 toLowerCase 崩溃白屏
   const searchQuery = typeof rawSearchQuery === 'string' ? rawSearchQuery : ''
-
-  useEffect(() => {
-    setFilterQuery(searchQuery)
-  }, [searchQuery, setFilterQuery])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

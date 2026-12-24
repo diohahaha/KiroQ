@@ -1,4 +1,5 @@
 import { queueCover } from '@/utils/coverQueue'
+import { OriginalImage } from './OriginalImage'
 /**
  * 图片库详情页 — 单个资源文件卡片（宫格视图）。
  * kind='ebook' 且没有封面时用 📖 占位；其余同 ImageFolderCard 的封面加载模式。
@@ -6,6 +7,7 @@ import { queueCover } from '@/utils/coverQueue'
 import { useCallback, useEffect, useState } from 'react'
 import type { ImageResourceKind, ImageTagDef } from '@shared/types'
 import { TagBadges, WatchedBadge } from './TagBadges'
+import { formatFolderReadingLabel, type FolderReadingEntry } from '@/utils/folderReadingHistory'
 
 interface ImageFileCardProps {
   filePath: string
@@ -14,6 +16,7 @@ interface ImageFileCardProps {
   isWatched: boolean
   tagIds: string[]
   tagDefs: ImageTagDef[]
+  lastOpenedEntry?: FolderReadingEntry
   onOpen: () => void
   onContextMenu: (e: React.MouseEvent) => void
   selectMode?: boolean
@@ -36,7 +39,7 @@ const KIND_ICON: Record<ImageResourceKind, string> = {
 }
 
 export function ImageFileCard({
-  filePath, fileName, kind, isWatched, tagIds, tagDefs,
+  filePath, fileName, kind, isWatched, tagIds, tagDefs, lastOpenedEntry,
   onOpen, onContextMenu, selectMode, isSelected, onSelectToggle, onCoverResolved, onCoverStart,
   size = 140,
 }: ImageFileCardProps) {
@@ -44,8 +47,11 @@ export function ImageFileCard({
   const coverW = size - 6
   const coverH = Math.round(coverW * (170 / 134))
   const cardMinHeight = coverH + 46
+  const openedLabel = formatFolderReadingLabel(lastOpenedEntry)
 
   useEffect(() => {
+    // Original images use the independent viewport/decode queue instead.
+    if (kind === 'image') return
     let cancelled = false
     queueCover(async () => {
       if (cancelled) return null
@@ -61,9 +67,10 @@ export function ImageFileCard({
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath])
+  }, [filePath, kind])
 
-  const handleClick = useCallback(() => {
+  const handleClick = useCallback((event: React.MouseEvent) => {
+    if (event.detail > 1) return
     if (selectMode && onSelectToggle) { onSelectToggle(); return }
     onOpen()
   }, [selectMode, onSelectToggle, onOpen])
@@ -78,8 +85,15 @@ export function ImageFileCard({
         width: size, minHeight: cardMinHeight,
       }}
       onClick={handleClick}
+      role="button" tabIndex={0} aria-label={fileName}
+      aria-pressed={selectMode ? !!isSelected : undefined}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+        event.preventDefault()
+        if (selectMode && onSelectToggle) onSelectToggle()
+        else onOpen()
+      }}
       onContextMenu={onContextMenu}
-      onDoubleClick={onOpen}
       onMouseEnter={e => { if (!isSelected) e.currentTarget.style.borderColor = 'var(--kq-border-hover)' }}
       onMouseLeave={e => { if (!isSelected) e.currentTarget.style.borderColor = 'var(--kq-border)' }}
     >
@@ -95,13 +109,25 @@ export function ImageFileCard({
       <WatchedBadge watched={isWatched} />
 
       <div className="relative mx-[3px] mt-[6px] rounded-lg overflow-hidden" style={{ width: coverW, height: coverH }}>
-        {coverHash ? (
-          <img src={kind === 'image' ? `kiroq://cover/${encodeURIComponent(coverHash)}` : `kiroq://thumbnail/${coverHash}`}
+        {kind === 'image' ? (
+          <OriginalImage filePath={filePath} alt={fileName} placeholder={
+            <div className="w-full h-full flex items-center justify-center"
+              style={{ backgroundColor: 'var(--kq-bg-nav)', fontSize: Math.max(coverW * 0.22, 18) }}>{KIND_ICON.image}</div>
+          } />
+        ) : coverHash ? (
+          <img src={`kiroq://thumbnail/${coverHash}`}
             alt={fileName} className="w-full h-full object-cover"
             onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
         ) : (
           <div className="w-full h-full flex items-center justify-center"
             style={{ backgroundColor: 'var(--kq-bg-nav)', fontSize: Math.max(coverW * 0.22, 18) }}>{KIND_ICON[kind]}</div>
+        )}
+        {openedLabel && (
+          <div className={'absolute left-1 z-10 truncate rounded px-1.5 py-0.5 text-[10px] leading-tight text-white ' + (isWatched ? 'top-6' : 'top-1')}
+            style={{ maxWidth: coverW - (selectMode ? 32 : 8), backgroundColor: 'rgba(0,0,0,0.78)' }} title={openedLabel}>
+            <span aria-hidden="true">上次打开</span>
+            <span className="sr-only">{openedLabel}</span>
+          </div>
         )}
         <TagBadges tagIds={tagIds} allDefs={tagDefs} />
       </div>

@@ -18,6 +18,8 @@ const api = {
     ipcRenderer.invoke(IPC.DATA_UPDATE_META, folderPath, partial),
   markWatched: (videoPath: string, folderPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.DATA_MARK_WATCHED, videoPath, folderPath),
+  unmarkWatchedFiles: (folderPath: string, files: string[]): Promise<void> =>
+    ipcRenderer.invoke('data:unmarkWatchedFiles', folderPath, files),
   clearWatched: (folderPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.DATA_CLEAR_WATCHED, folderPath),
   togglePin: (folderPath: string): Promise<boolean> =>
@@ -28,8 +30,8 @@ const api = {
     ipcRenderer.invoke(IPC.DATA_TOGGLE_ALL_PIN, paths),
   toggleAllHide: (paths: string[]): Promise<void> =>
     ipcRenderer.invoke(IPC.DATA_TOGGLE_ALL_HIDE, paths),
-  batchClear: (paths: string[]): Promise<void> =>
-    ipcRenderer.invoke(IPC.DATA_BATCH_CLEAR, paths),
+  batchClear: (paths: string[], looseVideos?: string[]): Promise<void> =>
+    ipcRenderer.invoke(IPC.DATA_BATCH_CLEAR, paths, looseVideos),
   batchSetStatus: (paths: string[], status: string): Promise<void> =>
     ipcRenderer.invoke(IPC.DATA_BATCH_STATUS, paths, status),
   setSort: (
@@ -43,6 +45,8 @@ const api = {
   // Library（支持扫描任意目录）
   scanFolder: (folder: string): Promise<ScanResult> =>
     ipcRenderer.invoke(IPC.LIBRARY_SCAN, folder),
+  getFileSizes: (directory: string, names: string[]): Promise<Record<string, number>> =>
+    ipcRenderer.invoke(IPC.LIBRARY_GET_FILE_SIZES, directory, names),
   countVideos: (folderPath: string): Promise<{ count: number; empty: boolean }> =>
     ipcRenderer.invoke(IPC.LIBRARY_COUNT_VIDEOS, folderPath),
   getDuration: (filePath: string): Promise<any> =>
@@ -114,8 +118,8 @@ const api = {
   // Shell
   openFolder: (filePath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.SHELL_OPEN_FOLDER, filePath),
-  deleteFile: (filePath: string): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.SHELL_DELETE_FILE, filePath),
+  deleteFile: (filePath: string, confirmed?: true): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.SHELL_DELETE_FILE, filePath, confirmed),
 
   // Context Menu
   showContextMenu: (items: ContextMenuItem[]): Promise<string | null> =>
@@ -136,8 +140,8 @@ const api = {
     ipcRenderer.invoke(IPC.IMAGE_DATA_TOGGLE_ALL_PIN, paths),
   imageBatchToggleHide: (paths: string[]): Promise<void> =>
     ipcRenderer.invoke(IPC.IMAGE_DATA_TOGGLE_ALL_HIDE, paths),
-  imageBatchDelete: (paths: string[]): Promise<string[]> =>
-    ipcRenderer.invoke(IPC.IMAGE_DATA_BATCH_DELETE, paths),
+  imageBatchDelete: (paths: string[], confirmed?: true): Promise<string[]> =>
+    ipcRenderer.invoke(IPC.IMAGE_DATA_BATCH_DELETE, paths, confirmed),
   imageSetFolderTags: (folderPath: string, tags: string[]): Promise<void> =>
     ipcRenderer.invoke(IPC.IMAGE_DATA_SET_FOLDER_TAGS, folderPath, tags),
   imageSetFileTags: (filePath: string, tags: string[]): Promise<void> =>
@@ -169,6 +173,10 @@ const api = {
     ipcRenderer.invoke('imageLibrary:getFolderStats', folderPath),
   imageOpenFile: (filePath: string, viewerPath: string | null): Promise<boolean> =>
     ipcRenderer.invoke(IPC.IMAGE_LIBRARY_OPEN_FILE, filePath, viewerPath),
+  imageOpenFileWithTime: (filePath: string, viewerPath: string | null): Promise<number | null> =>
+    ipcRenderer.invoke(IPC.IMAGE_LIBRARY_OPEN_FILE_TIMED, filePath, viewerPath),
+  imageRecordFolderVisit: (parent: string, target: string): Promise<number | null> =>
+    ipcRenderer.invoke(IPC.IMAGE_LIBRARY_RECORD_FOLDER_VISIT, parent, target),
   imageOpenErrorLog: (): Promise<void> =>
     ipcRenderer.invoke(IPC.IMAGE_LIBRARY_OPEN_ERROR_LOG),
   imageClearErrorLog: (): Promise<void> =>

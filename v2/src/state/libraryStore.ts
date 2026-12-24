@@ -21,7 +21,7 @@ interface LibraryState {
   // 批量操作
   toggleAllPin: (paths: string[]) => Promise<void>
   toggleAllHide: (paths: string[]) => Promise<void>
-  batchClear: (paths: string[]) => Promise<void>
+  batchClear: (paths: string[], looseVideos?: string[]) => Promise<void>
   batchSetStatus: (paths: string[], status: string) => Promise<void>
 
   // 排序
@@ -145,9 +145,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     get().refresh()
   },
 
-  batchClear: async (paths) => {
-    await window.api.batchClear(paths)
-    get().refresh()
+  batchClear: async (paths, looseVideos) => {
+    await window.api.batchClear(paths, looseVideos)
+    await get().refresh()
   },
 
   batchSetStatus: async (paths, status) => {

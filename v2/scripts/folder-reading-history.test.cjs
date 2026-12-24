@@ -85,3 +85,20 @@ test('home never opts in; only subfolder cards and rows on image detail pages op
   const home=cardProps('src/pages/ImageLibraryPage.tsx'), detail=cardProps('src/pages/ImageDetailPage.tsx')
   assert.equal(home.length,2); assert.equal(detail.length,2); assert.ok(home.every(p=>!p.includes('lastOpenedEntry'))); assert.ok(detail.every(p=>p.includes('lastOpenedEntry')))
 })
+
+
+
+test('one most recent child marker, with stable ties; all history is still available', () => {
+  const { latestChildReadingMarker } = fromProject('src/utils/folderReadingHistory.ts')
+  const markers = latestByChildFolder(base, ['A','AB'], history)
+  assert.equal(markers.size, 2)
+  assert.equal(latestChildReadingMarker(markers).name, 'AB')
+  const updated = latestByChildFolder(base, ['A','AB'], {...history, 'd:/books/a/04.jpg': 500})
+  assert.equal(updated.size, 2)
+  assert.deepEqual(latestChildReadingMarker(updated), {name:'A',entry:{relativePath:'04.jpg',openedAt:500}})
+  const tied = {relativePath:'01.jpg', openedAt:123}
+  assert.equal(latestChildReadingMarker(new Map([['AB',tied],['A',tied]])).name,'A')
+  assert.equal(latestChildReadingMarker(new Map()),undefined)
+  const src = fs.readFileSync(path.join(root,'src/pages/ImageDetailPage.tsx'),'utf8')
+  assert.equal((src.match(/lastOpenedEntry=\{lastOpenedMarker\?\.kind === 'folder' && lastOpenedMarker\.name === item\.name/g)||[]).length,2)
+})

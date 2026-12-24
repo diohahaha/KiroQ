@@ -1,0 +1,1 @@
+document.getElementById('splash').style.background="#fff"

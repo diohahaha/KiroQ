@@ -3,10 +3,11 @@
  */
 import { ipcMain, BrowserWindow } from 'electron'
 import { IPC } from '../../shared/types'
+import { readFileSizes } from '../services/fileSizes'
 import type { AppData, AnimeFolder } from '../../shared/types'
 import {
   getData, setMeta, setRoot,
-  markWatched, clearWatched, togglePin, toggleHide,
+  markWatched, clearWatched, unmarkWatchedFiles, togglePin, toggleHide,
   getDuration, setDuration, setWatched,
   batchTogglePin, batchToggleHide, batchClearWatched, batchSetStatus,
   setSort,
@@ -38,6 +39,10 @@ export function registerLibraryIpc(_mainWindow: BrowserWindow): void {
     setWatched(folderPath, videos)
   })
 
+  ipcMain.handle('data:unmarkWatchedFiles', (_e, folderPath: string, files: string[]) =>
+    unmarkWatchedFiles(folderPath, files),
+  )
+
   ipcMain.handle(IPC.DATA_CLEAR_WATCHED, async (_e, folderPath: string) => {
     clearWatched(folderPath)
   })
@@ -58,8 +63,8 @@ export function registerLibraryIpc(_mainWindow: BrowserWindow): void {
     batchToggleHide(paths)
   })
 
-  ipcMain.handle(IPC.DATA_BATCH_CLEAR, async (_e, paths: string[]) => {
-    batchClearWatched(paths)
+  ipcMain.handle(IPC.DATA_BATCH_CLEAR, async (_e, paths: string[], looseVideos: string[] = []) => {
+    batchClearWatched(paths, looseVideos)
   })
 
   ipcMain.handle(IPC.DATA_BATCH_STATUS, async (_e, paths: string[], status: string) => {
@@ -79,6 +84,10 @@ export function registerLibraryIpc(_mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC.LIBRARY_SCAN, async (_e, root: string) => {
     return scanLibraryRoot(root)
   })
+
+  ipcMain.handle(IPC.LIBRARY_GET_FILE_SIZES, (_e, directory: unknown, names: unknown) =>
+    readFileSizes(directory, names),
+  )
 
   // 递归统计某个文件夹（含所有子文件夹）内的视频总数，用于首页进度条。
   // 之前 LibraryPage 用的是浅层 scanFolder().videos.length，按季/按话分子文件夹

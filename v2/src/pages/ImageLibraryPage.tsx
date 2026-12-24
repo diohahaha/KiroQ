@@ -17,6 +17,7 @@ import { ImageFolderCard } from '@/components/grid/ImageFolderCard'
 import { ImageFolderRow } from '@/components/grid/ImageFolderRow'
 import { VirtualGrid } from '@/components/grid/VirtualGrid'
 import { VirtualList } from '@/components/grid/VirtualList'
+import { FileSizeHeader } from '@/components/grid/FileSizeColumn'
 import { FilterPopover } from '@/components/common/FilterPopover'
 import { SortMenu } from '@/components/common/SortMenu'
 import { ZoomSlider } from '@/components/common/ZoomSlider'
@@ -270,7 +271,7 @@ export function ImageLibraryPage() {
       buildTagSubmenu(data.tagDefs || [], currentTags),
       { id: 'refresh-cover', label: '🔄 重新获取封面' },
       { id: 'sep3', label: '', type: 'separator' },
-      { id: 'delete', label: '❌ 删除' },
+      { id: 'delete', label: '🗑 移入回收站' },
     ])
     if (!result) return
 
@@ -281,7 +282,7 @@ export function ImageLibraryPage() {
     else if (result === 'refresh-cover') { await window.api.imageRegenerateFolderCover(folderPath); bumpCoverVersion(folderPath) }
     else if (result === 'delete') {
       const deleted = await batchDelete([folderPath])
-      if (deleted.length > 0) setSubdirs(s => s.filter(d => joinPath(data.root, d) !== folderPath))
+      if (deleted?.length) setSubdirs(s => s.filter(d => joinPath(data.root, d) !== folderPath))
     } else {
       const next = resolveTagToggle(result, currentTags)
       if (next) setFolderTags(folderPath, next)
@@ -303,10 +304,13 @@ export function ImageLibraryPage() {
 
   async function handleBatchDelete() {
     if (selected.size === 0) return
-    const deleted = await batchDelete(Array.from(selected))
-    if (deleted.length > 0) setSubdirs(s => s.filter(d => !deleted.includes(joinPath(data.root, d))))
-    setSelected(new Set())
-    setSelectMode(false)
+    const paths = Array.from(selected)
+    const deleted = await batchDelete(paths)
+    if (!deleted?.length) return
+    setSubdirs(s => s.filter(d => !deleted.includes(joinPath(data.root, d))))
+    const remaining = new Set(paths.filter(p => !deleted.includes(p)))
+    setSelected(remaining)
+    setSelectMode(remaining.size > 0)
   }
 
   const toggleType = useCallback((kind: 'image' | 'archive' | 'ebook' | 'video' | 'other') => {
@@ -444,7 +448,7 @@ export function ImageLibraryPage() {
             <button className="px-2 py-1 text-xs rounded" style={{ backgroundColor: 'var(--kq-btn)', color: '#fff' }}
               onClick={() => batchToggleHide(Array.from(selected))}>隐藏</button>
             <button className="px-2 py-1 text-xs rounded" style={{ backgroundColor: '#aa3a3a', color: '#fff' }}
-              onClick={handleBatchDelete}>删除</button>
+              onClick={handleBatchDelete}>🗑 移入回收站</button>
           </div>
         )}
       </div>
@@ -491,6 +495,7 @@ export function ImageLibraryPage() {
           />
         ) : (
           <VirtualList
+            header={<FileSizeHeader />}
             items={folders}
             itemKey={p => p}
             rowHeight={44}

@@ -1,9 +1,9 @@
 /**
  * Player IPC handlers
  */
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { ipcMain, BrowserWindow } from 'electron'
-import { spawn, exec } from 'child_process'
+import { spawn } from 'child_process'
 import * as path from 'path'
 import * as fs from 'fs'
 import { IPC } from '../../shared/types'
@@ -29,36 +29,37 @@ let playerLaunchGeneration = 0
 export function registerPlayerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC.PLAYER_LAUNCH, async (_e, videoFilePath: string, folderPath: string) => {
     const generation = ++playerLaunchGeneration
-    stopPlaybackTiming()
+    let fileExists = false
+    try { fileExists = (await fs.promises.stat(videoFilePath)).isFile() } catch { /* missing media */ }
+    if (!fileExists || generation !== playerLaunchGeneration) return false
     const configuredPlayer = getPlayerPath()
     const playerPath = configuredPlayer || await resolveDefaultPotPlayer(videoFilePath)
     if (generation !== playerLaunchGeneration) return false
-    const monitoredPotPlayer = !!playerPath && isPotPlayerPath(playerPath)
-    if (monitoredPotPlayer) stopWatching()
-
     let proc: ReturnType<typeof spawn> | null = null
-
     if (playerPath) {
-      proc = spawn(playerPath, [videoFilePath], {
-        detached: true, stdio: 'ignore', windowsHide: true,
-      })
-      if (!configuredPlayer) {
-        proc.once('error', () => {
-          if (generation === playerLaunchGeneration) {
-            exec(`start "" "${videoFilePath}"`, { windowsHide: true })
-          }
+      try {
+        const child = spawn(playerPath, [videoFilePath], { detached: true, stdio: "ignore", windowsHide: true })
+        const started = await new Promise<boolean>(resolve => {
+          child.once("spawn", () => resolve(true))
+          child.once("error", () => resolve(false))
         })
-      }
-    } else {
-      exec(`start "" "${videoFilePath}"`, { windowsHide: true })
+        if (started) proc = child
+      } catch { /* invalid player executable */ }
+      if (!proc && configuredPlayer) return false
     }
+    if (generation !== playerLaunchGeneration) { proc?.unref(); return false }
+    if (!proc) {
+      const error = await shell.openPath(path.normalize(videoFilePath)).catch(() => "open failed")
+      if (error || generation !== playerLaunchGeneration) return false
+    }
+    stopPlaybackTiming()
+    const monitoredPotPlayer = !!proc && !!playerPath && isPotPlayerPath(playerPath)
+    if (monitoredPotPlayer) stopWatching()
+    markWatched(videoFilePath, folderPath)
 
-    if (configuredPlayer && proc && proc.pid) {
+    if (configuredPlayer && proc && proc.pid && !monitoredPotPlayer) {
       const { videos } = scanFolder(folderPath)
-      markWatched(videoFilePath, folderPath)
-
-      // A monitored PotPlayer needs verified episode identity, not fuzzy caption matches.
-      if (!monitoredPotPlayer) startWatching(
+      startWatching(
         { procPid: proc.pid, videos, folderPath },
         mainWindow,
         (playedFiles) => {
@@ -69,10 +70,6 @@ export function registerPlayerIpc(mainWindow: BrowserWindow): void {
           mainWindow.webContents.send('player:closed')
         },
       )
-    } else if (!configuredPlayer) {
-      // Preserve the system-default watched behavior, including when we've resolved
-      // its command directly in order to know which process we launched.
-      markWatched(videoFilePath, folderPath)
     }
 
     if (proc && proc.pid) {

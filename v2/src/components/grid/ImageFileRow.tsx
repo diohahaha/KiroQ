@@ -1,19 +1,23 @@
 import { queueCover } from '@/utils/coverQueue'
+import { OriginalImage } from './OriginalImage'
 /**
  * 图片库详情页 — 单个资源文件行（列表视图）。
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { ImageResourceKind, ImageTagDef } from '@shared/types'
 import { TagBadges } from './TagBadges'
+import { FileSizeCell } from './FileSizeColumn'
+import { formatFolderReadingLabel, type FolderReadingEntry } from '@/utils/folderReadingHistory'
 
 interface ImageFileRowProps {
   filePath: string
   fileName: string
+  sizeBytes?: number
   kind: ImageResourceKind
   isWatched: boolean
   tagIds: string[]
   tagDefs: ImageTagDef[]
-  lastOpened?: number
+  lastOpenedEntry?: FolderReadingEntry
   onOpen: () => void
   onContextMenu: (e: React.MouseEvent) => void
   selectMode?: boolean
@@ -28,24 +32,15 @@ interface ImageFileRowProps {
 
 const KIND_ICON: Record<ImageResourceKind, string> = { image: '🖼️', archive: '📦', ebook: '📖', video: '🎬', other: '📄' }
 
-function formatAgo(ts?: number): string | null {
-  if (!ts) return null
-  const diffMs = Date.now() - ts
-  const days = Math.floor(diffMs / 86400000)
-  if (days <= 0) return '今天打开过'
-  if (days === 1) return '昨天打开过'
-  if (days < 30) return `${days}天前打开过`
-  const months = Math.floor(days / 30)
-  return `${months}个月前打开过`
-}
-
 export function ImageFileRow({
-  filePath, fileName, kind, isWatched, tagIds, tagDefs, lastOpened,
+  filePath, fileName, sizeBytes, kind, isWatched, tagIds, tagDefs, lastOpenedEntry,
   onOpen, onContextMenu, selectMode, isSelected, onSelectToggle, even, onCoverResolved, onCoverStart,
 }: ImageFileRowProps) {
   const [coverHash, setCoverHash] = useState<string | null>(null)
 
   useEffect(() => {
+    // Original images use the independent viewport/decode queue instead.
+    if (kind === 'image') return
     let cancelled = false
     queueCover(async () => {
       if (cancelled) return null
@@ -65,21 +60,30 @@ export function ImageFileRow({
     })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath])
+  }, [filePath, kind])
 
-  const handleClick = useCallback(() => {
+  const handleClick = useCallback((event: React.MouseEvent) => {
+    if (event.detail > 1) return
     if (selectMode && onSelectToggle) { onSelectToggle(); return }
     onOpen()
   }, [selectMode, onSelectToggle, onOpen])
 
-  const agoText = formatAgo(lastOpened)
+  const openedLabel = formatFolderReadingLabel(lastOpenedEntry)
+  const textColor = isWatched ? 'var(--kq-watched-text)' : 'var(--kq-text-primary)'
 
   return (
     <div
-      className="kq-row flex items-center gap-3 px-3 py-2 rounded cursor-pointer select-none"
+      className="kq-row flex items-center gap-3 px-3 py-1.5 rounded cursor-pointer select-none"
       style={{ backgroundColor: even ? 'var(--kq-row-even)' : 'var(--kq-row-odd)' }}
       onClick={handleClick}
-      onDoubleClick={onOpen}
+      role="button" tabIndex={0} aria-label={fileName}
+      aria-pressed={selectMode ? !!isSelected : undefined}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+        event.preventDefault()
+        if (selectMode && onSelectToggle) onSelectToggle()
+        else onOpen()
+      }}
       onContextMenu={onContextMenu}
       onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--kq-row-hover)')}
       onMouseLeave={e => (e.currentTarget.style.backgroundColor = even ? 'var(--kq-row-even)' : 'var(--kq-row-odd)')}
@@ -95,19 +99,23 @@ export function ImageFileRow({
 
       <div className="w-8 h-8 rounded overflow-hidden shrink-0 flex items-center justify-center"
         style={{ backgroundColor: 'var(--kq-bg-nav)' }}>
-        {coverHash
-          ? <img src={kind === 'image' ? `kiroq://cover/${encodeURIComponent(coverHash)}` : `kiroq://thumbnail/${coverHash}`}
+        {kind === 'image' ? <OriginalImage filePath={filePath} placeholder={
+          <span className="absolute inset-0 grid place-items-center text-sm">{KIND_ICON.image}</span>
+        } /> : coverHash
+          ? <img src={`kiroq://thumbnail/${coverHash}`}
               className="w-full h-full object-cover" />
           : <span className="text-sm">{KIND_ICON[kind]}</span>}
       </div>
 
-      <span className="flex-1 text-xs truncate" style={{ color: isWatched ? 'var(--kq-watched-text)' : 'var(--kq-text-primary)' }}>
-        {fileName}
-      </span>
-
-      {agoText && <span className="text-[10px] shrink-0" style={{ color: 'var(--kq-text-dim)' }}>{agoText}</span>}
+      <div className="flex-1 min-w-0">
+        <div className="text-xs leading-4 truncate" style={{ color: textColor }} title={fileName}>{fileName}</div>
+        {openedLabel && (
+          <div className="text-[11px] leading-[13px] truncate" style={{ color: "var(--kq-text-muted)" }} title={openedLabel}>{openedLabel}</div>
+        )}
+      </div>
 
       <TagBadges tagIds={tagIds} allDefs={tagDefs} maxVisible={3} inline />
+      <FileSizeCell bytes={sizeBytes} />
     </div>
   )
 }

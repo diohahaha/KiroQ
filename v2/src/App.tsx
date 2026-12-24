@@ -4,7 +4,7 @@
  * 两个库共用同一个 navigationStore（单一 stack），切换库模式时把 stack 重置到
  * 对应库的根目录，这样面包屑、goHome 等逻辑完全不用改。
  */
-import { lazy, Suspense, useEffect, useCallback, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useCallback, useState } from 'react'
 import { PageTransition } from '@/components/layout/PageTransition'
 import { NavBar } from '@/components/layout/NavBar'
 import { LibraryPage } from '@/pages/LibraryPage'
@@ -87,13 +87,15 @@ export function App() {
   }, [customBg?.enabled, customBg?.followWallpaper, resolvedBgPath])
 
   // Match the kiroq://cover protocol: only a decoded, currently displayed local file is revealable.
-  const canReveal = !!(customBg?.enabled && resolvedBgPath && loadedBgPath === resolvedBgPath
-    && /^[A-Za-z]:[\\/]/.test(resolvedBgPath))
-  const showOriginalWallpaper = preview && customBg?.showOriginalInPreview === true
+  const canPreview = !!(customBg?.enabled && resolvedBgPath && loadedBgPath === resolvedBgPath)
+  const previewOpen = preview && canPreview
+  const canReveal = !!(canPreview && resolvedBgPath && /^[A-Za-z]:[\\/]/.test(resolvedBgPath))
+  useEffect(() => { if (!canPreview) setPreview(false) }, [canPreview])
+  const showOriginalWallpaper = previewOpen && customBg?.showOriginalInPreview === true
   const onWallpaperMenu = async (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!preview || !canReveal || !resolvedBgPath) return
+    if (!previewOpen || !canReveal || !resolvedBgPath) return
     const action = await window.api.showContextMenu([{ id: 'reveal-wallpaper', label: '打开本地位置' }])
     if (action === 'reveal-wallpaper') await window.api.openFolder(resolvedBgPath)
   }
@@ -135,6 +137,12 @@ export function App() {
   // 判断是否在根目录：统一归一化后比较
   const isRoot = !current || np(current.path) === np(currentRoot)
 
+  // 搜索只作用于当前列表，不把首页关键词带入目录或另一个库。
+  const searchScope = current ? np(current.path) : null
+  useLayoutEffect(() => {
+    useUiStore.setState({ searchQuery: '', filterQuery: '' })
+  }, [libraryMode, searchScope, currentRoot])
+
   const editMeta = editFolderPath ? data.folderMeta[editFolderPath] || null : null
 
   if (initialLoading) {
@@ -159,7 +167,7 @@ export function App() {
           )}
         </>
       )}
-      {preview && (
+      {previewOpen && (
         <button autoFocus className="kq-preview" aria-label="返回媒体库"
           onClick={() => setPreview(false)} onContextMenu={onWallpaperMenu}
           onKeyDown={e => { if (e.key === 'Escape') setPreview(false) }}>
@@ -167,11 +175,11 @@ export function App() {
         </button>
       )}
       {/* Hide the entire composited layer immediately; keep grid bounds, state and scroll intact. */}
-      <div className="relative flex flex-col h-full" aria-hidden={preview || undefined}
-        ref={node => { node?.toggleAttribute('inert', preview) }}
-        style={{ zIndex: 1, visibility: preview ? 'hidden' : 'visible', opacity: preview ? 0 : 1 }}>
+      <div className="relative flex flex-col h-full" aria-hidden={previewOpen || undefined}
+        ref={node => { node?.toggleAttribute('inert', previewOpen) }}
+        style={{ zIndex: 1, visibility: previewOpen ? 'hidden' : 'visible', opacity: previewOpen ? 0 : 1 }}>
       <NavBar
-        onPreview={customBg?.enabled && resolvedBgPath ? () => setPreview(true) : undefined}
+        onPreview={canPreview ? () => setPreview(true) : undefined}
         onPickRoot={handlePickRoot}
         onOpenSettings={() => openModal('settings')}
         libraryMode={libraryMode}
@@ -207,8 +215,8 @@ export function App() {
         onClose={closeModal} />}
       </Suspense>
       <ConfirmDialog open={activeModal === 'confirm'} title={confirmState?.title || '确认'}
-        message={confirmState?.message || ''}
-        onConfirm={() => { confirmState?.onConfirm(); closeModal() }}
+        message={confirmState?.message || ''} variant={confirmState?.variant}
+        onConfirm={() => useUiStore.getState().confirmModal()}
         onCancel={closeModal} />
       </div>
     </div>

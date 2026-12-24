@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { confirmRecyclePaths } from './uiStore'
 import type { ImageAppData, ImageFolder, ImageTagDef } from '@shared/types'
 import { DEFAULT_IMAGE_APP_DATA, classifyImageResource } from '@shared/types'
 import { useSettingsStore } from './settingsStore'
@@ -18,7 +19,7 @@ interface ImageLibraryState {
   toggleHide: (folderPath: string) => Promise<void>
   batchTogglePin: (paths: string[]) => Promise<void>
   batchToggleHide: (paths: string[]) => Promise<void>
-  batchDelete: (paths: string[]) => Promise<string[]>
+  batchDelete: (paths: string[]) => Promise<string[] | null>
 
   setFolderTags: (folderPath: string, tags: string[]) => Promise<void>
   setFileTags: (filePath: string, tags: string[]) => Promise<void>
@@ -37,6 +38,7 @@ interface ImageLibraryState {
   getCover: (filePath: string) => Promise<string | null>
   getFolderStats: (folderPath: string) => Promise<{ itemCount: number; totalSize: number; hasSubdirs: boolean }>
   openFile: (filePath: string) => Promise<boolean>
+  recordFolderVisit: (parent: string, target: string) => Promise<void>
 }
 
 export const useImageLibraryStore = create<ImageLibraryState>((set, get) => ({
@@ -97,8 +99,11 @@ export const useImageLibraryStore = create<ImageLibraryState>((set, get) => ({
   },
 
   batchDelete: async (paths) => {
-    const deleted = await window.api.imageBatchDelete(paths)
-    await get().load()
+    const targets = Array.from(new Set(paths))
+    const root = get().data.root
+    if (!await confirmRecyclePaths(targets) || get().data.root !== root) return null
+    const deleted = await window.api.imageBatchDelete(targets, true)
+    if (deleted.length > 0) await get().load()
     return deleted
   },
 
@@ -162,21 +167,23 @@ export const useImageLibraryStore = create<ImageLibraryState>((set, get) => ({
     return window.api.imageGetFolderStats(folderPath)
   },
 
+  recordFolderVisit: async (parent, target) => {
+    const openedAt = await window.api.imageRecordFolderVisit(parent,target)
+    if (openedAt !== null) {
+      set(s => ({ data: { ...s.data, lastOpened: { ...s.data.lastOpened,
+        [target]: Math.max(s.data.lastOpened[target] || 0, openedAt) } } }))
+    }
+  },
+
   openFile: async (filePath) => {
     const ext = filePath.slice(filePath.lastIndexOf('.'))
     const kind = classifyImageResource(ext)
     const settings = useSettingsStore.getState()
     const viewerPath = kind === 'ebook' ? settings.ebookViewerPath : settings.imageViewerPath
-    const ok = await window.api.imageOpenFile(filePath, viewerPath)
-    // 记录到本地状态，让「按最近打开」排序不用重启就能生效
-    if (ok) {
-      set(s => ({
-        data: {
-          ...s.data,
-          lastOpened: { ...s.data.lastOpened, [filePath]: Date.now() },
-        },
-      }))
-    }
-    return ok
+    const openedAt = await window.api.imageOpenFileWithTime(filePath, viewerPath)
+    if (openedAt === null) return false
+    set(s => ({ data: { ...s.data, lastOpened: { ...s.data.lastOpened,
+      [filePath]: Math.max(s.data.lastOpened[filePath] || 0, openedAt) } } }))
+    return true
   },
 }))

@@ -12,11 +12,12 @@ interface VirtualListProps<T> {
   rowHeight: number
   renderItem: (item: T, index: number) => React.ReactNode
   gap?: number
+  header?: React.ReactNode
   /** 传了这个就自动接入滚动位置记忆，不传就不记 */
   scrollKey?: string
 }
 
-export function VirtualList<T>({ items, itemKey, rowHeight, renderItem, gap = 2, scrollKey }: VirtualListProps<T>) {
+export function VirtualList<T>({ items, itemKey, rowHeight, renderItem, gap = 2, scrollKey, header }: VirtualListProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
 
@@ -49,13 +50,11 @@ export function VirtualList<T>({ items, itemKey, rowHeight, renderItem, gap = 2,
 
   // 宽或高只要有一个还是 0，都不能渲染 react-window 的 List——
   // 之前只检查了 width===0，漏了 height，是白屏复现的真正原因。
-  if (size.width === 0 || size.height === 0) {
-    return <div ref={containerRef} className="absolute inset-0" />
-  }
-
   return (
-    <div ref={containerRef} className="absolute inset-0">
-      <List
+    <div className="absolute inset-0 flex flex-col">
+      {header}
+      <div ref={containerRef} className="relative flex-1 min-h-0">
+      {size.width > 0 && size.height > 0 && <List
         key={itemDataKey}
         itemCount={items.length}
         itemSize={rowHeight + gap}
@@ -65,7 +64,8 @@ export function VirtualList<T>({ items, itemKey, rowHeight, renderItem, gap = 2,
         onScroll={handleListScroll}
       >
         {Row}
-      </List>
+      </List>}
+      </div>
     </div>
   )
 }

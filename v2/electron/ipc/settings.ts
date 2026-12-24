@@ -129,22 +129,43 @@ export function registerSettingsIpc(mainWindow: BrowserWindow): void {
     shell.showItemInFolder(filePath)
   })
 
-  // 彻底删除文件
-  ipcMain.handle(IPC.SHELL_DELETE_FILE, async (_e, filePath: string) => {
-    // 先弹确认框
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: '确认删除',
-      message: '确定将此文件移入回收站？',
-      detail: filePath,
-      buttons: ['取消', '确定删除'],
-      defaultId: 0,
-      cancelId: 0,
-    })
-    if (response === 1) {
-      try { await shell.trashItem(filePath); return true }
-      catch { try { const stat = fs.statSync(filePath); if (stat.isDirectory()) fs.rmSync(filePath, { recursive: true }); else fs.unlinkSync(filePath); return true } catch { return false } }
+  // Only use the OS Recycle Bin; never fall back to permanent deletion.
+  ipcMain.handle(IPC.SHELL_DELETE_FILE, async (event, filePath: unknown, confirmed?: unknown) => {
+    const fail = async () => {
+      await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: '未移入回收站',
+        message: '无法移入回收站，KiroQ 未永久删除。',
+        buttons: ['知道了'],
+      })
+      return false
     }
-    return false
+    if (typeof filePath !== 'string' || filePath.includes('\0') || !path.isAbsolute(filePath)) return fail()
+    if (process.platform === 'win32') {
+      // A drive-relative/root-relative path or a device namespace is not a media path.
+      const win = filePath.replace(/\//g, '\\')
+      if (!/^(?:[a-z]:\\|\\\\[^\\?\.]+\\[^\\]+\\)/i.test(win)) return fail()
+    }
+    const target = path.resolve(filePath)
+    if (target === path.parse(target).root) return fail()
+    const inAppConfirmed = confirmed === true && event?.sender === mainWindow.webContents &&
+      event?.senderFrame === mainWindow.webContents?.mainFrame && !!event?.senderFrame
+    if (!inAppConfirmed) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: '移入回收站',
+        message: path.basename(target),
+        buttons: ['取消', '移入'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (response !== 1) return false
+    }
+    try {
+      await shell.trashItem(target)
+      return true
+    } catch {
+      return fail()
+    }
   })
 }

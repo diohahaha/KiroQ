@@ -161,6 +161,22 @@ export function getWatched(folderPath: string): string[] {
   return appData.watched[folderPath] || []
 }
 
+/** Atomic target-only unmark: do not overwrite new progress from another event. */
+export function unmarkWatchedFiles(folderPath: string, files: string[]): void {
+  if (typeof folderPath !== 'string' || !Array.isArray(files)) return
+  const normalize = (p: string) => process.platform === 'win32' ? path.normalize(p).toLowerCase() : path.normalize(p)
+  const targets = new Set(files.filter(p => typeof p === 'string' && normalize(path.dirname(p)) === normalize(folderPath)).map(normalize))
+  if (!targets.size) return
+  let changed = false
+  for (const key of Object.keys(appData.watched)) {
+    if (normalize(key) !== normalize(folderPath)) continue
+    const current = appData.watched[key]
+    const updated = current.filter(p => !targets.has(normalize(p)))
+    if (updated.length !== current.length) { appData.watched[key] = updated; changed = true }
+  }
+  if (changed) save()
+}
+
 export function setWatched(folderPath: string, videos: string[]): void {
   appData.watched[folderPath] = videos
   save()
@@ -219,9 +235,15 @@ export function batchToggleHide(paths: string[]): void {
   save()
 }
 
-export function batchClearWatched(paths: string[]): void {
-  for (const p of paths) {
-    appData.watched[p] = []
+export function batchClearWatched(paths: string[], looseVideos: string[] = []): void {
+  for (const p of paths) appData.watched[p] = []
+  const normalize = (p: string) => process.platform === "win32" ? path.normalize(p).toLowerCase() : path.normalize(p)
+  const root = appData.root && normalize(appData.root)
+  if (root && Array.isArray(looseVideos) && looseVideos.length) {
+    const targets = new Set(looseVideos.filter(p => typeof p === "string" && normalize(path.dirname(p)) === root).map(normalize))
+    for (const key of Object.keys(appData.watched)) {
+      if (normalize(key) === root) appData.watched[key] = appData.watched[key].filter(p => !targets.has(normalize(p)))
+    }
   }
   save()
 }
